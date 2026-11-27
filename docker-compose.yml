@@ -1,0 +1,14 @@
+services:
+  hotpath:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    volumes:
+      - hotpath_data:/app/hotpath_data
+    command: ["hotpath", "serve", "--host", "0.0.0.0", "--port", "8000", "--data-dir", "/app/hotpath_data"]
+    restart: unless-stopped
+
+volumes:
+  hotpath_data:

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hotpath-ai"
+version = "0.2.0"
+description = "JIT compiler and continual-routing proxy for production AI agents: compile repetitive frontier LLM calls into fast, isolated specialist mini-models with automatic fallback."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Darshan Poudel", email = "poudeldarshan44@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0.0",
+    "numpy>=1.24.0",
+    "starlette>=0.36.0",
+    "uvicorn>=0.27.0",
+    "httpx>=0.26.0",
+    "pydantic>=2.5.0",
+]
+
+[project.optional-dependencies]
+lora = [
+    "transformers>=4.40.0",
+    "peft>=0.10.0",
+    "datasets>=2.18.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "matplotlib>=3.8.0",
+]
+
+[project.scripts]
+hotpath = "hotpath.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hotpath*"]
+
+[tool.setuptools.package-data]
+hotpath = ["web/*"]

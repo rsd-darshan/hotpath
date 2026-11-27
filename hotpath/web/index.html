@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hotpath v0.2 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-badge">HP</div>
+        <div>
+          <h1>Hotpath <span class="ver-tag">v0.2</span></h1>
+          <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages)</div>
+        </div>
+      </div>
+      <div class="actions">
+        <span class="pill-live"><span class="dot"></span> Proxy Ready</span>
+        <button id="btn-demo" class="btn-primary">Load 3-Workload Live Demo</button>
+        <button id="btn-drift">Simulate Prompt Drift</button>
+        <button id="btn-reset">Reset</button>
+      </div>
+    </header>
+
+    <div id="drift-banner" class="drift-banner" style="display:none;"></div>
+
+    <section class="hero">
+      <div class="hero-copy">
+        <h2>Stop paying GPT/Claude $500/hr to do repetitive chores.</h2>
+        <p>
+          Hotpath sits quietly in front of your frontier LLM API. It compiles repetitive agent steps
+          into physically isolated sub-2ms mini-brains, validates structured JSON schemas, auto-invalidates
+          on prompt drift, and falls back to GPT/Claude automatically whenever a weird input appears.
+        </p>
+      </div>
+      <div class="code-snippet">client = OpenAI(
+  base_url="http://localhost:8000/v1",
+  api_key="your-key"
+)
+# Also works with Anthropic /v1/messages &amp; stream=True</div>
+    </section>
+
+    <section class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Live Post-Compile Savings</div>
+        <div id="kpi-saved" class="value val-green">0.0%</div>
+        <div id="kpi-saved-usd" class="hint">$0.0000 saved on live traffic</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Live Offload Rate</div>
+        <div id="kpi-offload" class="value val-cyan">0.0%</div>
+        <div id="kpi-hits" class="hint">0 specialist hits</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Specialist Latency</div>
+        <div id="kpi-lat" class="value val-amber">—</div>
+        <div id="kpi-lat-hint" class="hint">vs frontier baseline</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Safe Escalations</div>
+        <div id="kpi-esc" class="value val-purple">0</div>
+        <div class="hint">OOD, schema &amp; drift fallbacks</div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>Test the Smart Bouncer (Live Playground)</h3>
+          <div class="sub">Test routine classification, structured JSON extraction, or out-of-distribution safety escalation live.</div>
+        </div>
+        <label class="toggle-wrap">
+          <input type="checkbox" id="pg-json-mode" />
+          <span>Structured JSON Extraction Mode</span>
+        </label>
+      </div>
+      <div class="playground-grid">
+        <div>
+          <textarea id="pg-input" placeholder="Paste a support ticket, freight email, dental caller utterance, or something totally off-topic..."></textarea>
+          <div class="presets">
+            <button class="preset-btn" data-msg="Where is my package for order #48192? Tracking hasn't updated since Monday.">Support: Where's my order?</button>
+            <button class="preset-btn" data-msg="Driver waited 4.5 hours past appointment at Chicago dock on load #78312, requesting $225 detention pay.">Freight: Detention claim</button>
+            <button class="preset-btn" data-msg="I broke my front tooth eating lunch and I am in severe pain, need an emergency dentist today.">Voice: Tooth emergency</button>
+            <button class="preset-btn" data-msg="My dog ate the physical paper contract and I need maritime admiralty legal representation in Panama.">Tricky OOD: Maritime law</button>
+          </div>
+          <button id="btn-test-route" class="btn-primary">Route Through Smart Bouncer</button>
+        </div>
+        <div id="pg-verdict" class="verdict-box">
+          <div class="empty">Load the 3-workload demo above, then click any preset or type a message to test live routing.</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>Compiled Specialist Cartridges (Physically Isolated)</h3>
+          <div class="sub">Each repetitive chore gets its own isolated weights + prompt-hash drift guard.</div>
+        </div>
+      </div>
+      <div id="skills-grid" class="skills-grid">
+        <div class="empty">No compiled cartridges yet. Click <strong>Load 3-Workload Live Demo</strong> above.</div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>Interactive ROI Calculator (See Your Own Savings)</h3>
+          <div class="sub">Estimate what Hotpath saves your team per month and per year (including frontier fallback traffic).</div>
+        </div>
+      </div>
+      <div class="roi-grid">
+        <div class="roi-controls">
+          <div class="slider-row">
+            <div class="slider-label"><span>Monthly Agent LLM Calls</span><strong id="roi-calls-val" class="mono">1,000,000</strong></div>
+            <input type="range" id="roi-calls" min="100000" max="5000000" step="100000" value="1000000" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-label"><span>% Repetitive Offloadable Steps</span><strong id="roi-pct-val" class="mono">78%</strong></div>
+            <input type="range" id="roi-pct" min="40" max="92" step="2" value="78" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-label"><span>Current Frontier Model</span></div>
+            <select id="roi-model">
+              <option value="2.34">Claude Sonnet (~$234 / 100k steps)</option>
+              <option value="1.48" selected>GPT-4o (~$148 / 100k steps)</option>
+              <option value="9.00">Claude Opus (~$900 / 100k steps)</option>
+            </select>
+          </div>
+        </div>
+        <div class="roi-output">
+          <div class="roi-metric">
+            <span>Current Frontier Bill</span>
+            <strong id="roi-current" class="mono" style="color:#f87171;">$1,480/mo</strong>
+          </div>
+          <div class="roi-metric">
+            <span>With Hotpath (incl. Fallback)</span>
+            <strong id="roi-hotpath" class="mono" style="color:#38bdf8;">$349/mo</strong>
+          </div>
+          <div class="roi-metric highlight">
+            <span>Estimated Annual Savings</span>
+            <strong id="roi-annual" class="mono val-green">$13,576/yr</strong>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>Recent Live Traffic &amp; Routing Decisions</h3>
+          <div class="sub">Every request handled by /v1/chat/completions or /v1/messages with latency and fallback telemetry.</div>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Served By</th>
+              <th>Input Preview</th>
+              <th>Output</th>
+              <th>Confidence</th>
+              <th>Latency</th>
+            </tr>
+          </thead>
+          <tbody id="traces-body">
+            <tr><td colspan="5" class="empty">No traces recorded yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

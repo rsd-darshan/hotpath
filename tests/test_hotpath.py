@@ -1,0 +1,259 @@
+"""Comprehensive unit and integration test suite for Hotpath v0.2."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import torch
+from starlette.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from hotpath.audit_html import write_shadow_audit_html
+from hotpath.compiler import CompiledSkill, SkillCompiler, build_peft_lora_config
+from hotpath.config import HotpathConfig
+from hotpath.diversity import DiversityFilter
+from hotpath.drift import DriftDetector, hash_prompt, hash_schema
+from hotpath.extractor import StructuredOutputAssembler, extract_entities
+from hotpath.fisher import ClampedDecoupledFisher
+from hotpath.lora_backend import HFLoRASpecialist
+from hotpath.proxy import create_app
+from hotpath.router import ContinualBouncer
+from hotpath.shadow import ShadowEvaluator
+from hotpath.store import compute_workflow_signature
+from hotpath.workloads import OOD_EDGE_CASES, WORKLOADS, generate_dataset
+
+
+def test_diversity_filter_strips_skewed_duplicates():
+    xs, ys = generate_dataset("support_triage", n_per_class=15, seed=11, inject_duplicate_ratio=0.60)
+    filt = DiversityFilter(near_dup_jaccard=0.88, min_unique_ratio=0.20)
+    kx, ky, rep = filt.filter_pairs(xs, ys)
+    assert rep.exact_dups_removed + rep.near_dups_removed > 50
+    assert len(kx) == len(ky) == rep.kept_count
+    assert rep.kept_count < rep.raw_count
+    counts = list(rep.class_counts_kept.values())
+    assert max(counts) <= min(counts) * 4 + 12
+
+
+def test_clamped_decoupled_fisher_constrains_updates():
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.ReLU(), torch.nn.Linear(16, 3))
+    x = torch.randn(32, 16)
+    y = torch.randint(0, 3, (32,))
+
+    fisher = ClampedDecoupledFisher(fisher_lambda=80.0, max_pull=0.9)
+    assert fisher.consolidate(net, [(x, y)], param_prefix_filter=()) == 1
+
+    snap_w = net[0].weight.detach().clone()
+    with torch.no_grad():
+        net[0].weight.add_(0.5)
+    dist_before = (net[0].weight - snap_w).abs().mean().item()
+    shift = fisher.post_step(net, lr=0.05)
+    dist_after = (net[0].weight - snap_w).abs().mean().item()
+    assert shift > 0.0
+    assert dist_after < dist_before
+
+
+def test_drift_detector_flags_prompt_and_schema_changes():
+    det = DriftDetector()
+    p1 = hash_prompt("Classify email into 6 queues.")
+    s1 = hash_schema({"type": "json_object"})
+    assert det.check("sk1", "freight", p1, s1, "Classify email into 6 queues.", {"type": "json_object"}) is None
+    ev = det.check("sk1", "freight", p1, s1, "Classify email into 7 queues including CUSTOMS.", {"type": "json_object"})
+    assert ev is not None
+    assert "system_prompt_changed" in ev.reason
+
+
+def test_structured_json_extractor_and_missing_required_fallback():
+    text = "Driver waited 4.5 hours at Chicago dock on load #78312, requesting $225 detention pay."
+    ent = extract_entities(text)
+    assert ent["load_id"] == "78312"
+    assert ent["hours"] == 4.5
+    assert ent["amount_usd"] == 225.0
+    assert ent["city"] == "Chicago"
+
+    asm = StructuredOutputAssembler()
+    ok = asm.assemble("DETENTION_CLAIM", 0.98, text, required_fields=["load_id", "hours"])
+    assert ok.valid is True
+    assert json.loads(ok.json_text)["queue"] == "DETENTION_CLAIM"
+
+    # Missing required field `email` must trigger valid=False -> safe Frontier escalation
+    fail = asm.assemble("DETENTION_CLAIM", 0.98, text, required_fields=["load_id", "email"])
+    assert fail.valid is False
+    assert "email" in fail.missing_required
+
+
+def test_hf_peft_lora_backend_offline_train_save_reload(tmp_path: Path):
+    spec = HFLoRASpecialist(base_model_name=None, rank=4, alpha=8)
+    xs, ys = generate_dataset("freight_router", n_per_class=8, seed=7)
+    adapter_dir = tmp_path / "lora_freight"
+    metrics = spec.train_and_save(xs, ys, adapter_dir=adapter_dir, epochs=3, batch_size=8)
+    assert metrics.adapter_size_kb > 0
+    assert metrics.trainable_pct < 25.0
+    assert (adapter_dir / "adapter_config.json").exists()
+
+    reloaded = HFLoRASpecialist.reload_offline_adapter(adapter_dir)
+    label, conf = reloaded.predict("Attached signed POD and Bill of Lading for load #99100.")
+    assert label in metrics.labels
+    assert 0.0 <= conf <= 1.0
+
+
+def test_compiler_isolation_save_load_ood_and_html_audit(tmp_path: Path):
+    cfg = HotpathConfig(data_dir=tmp_path)
+    compiler = SkillCompiler(cfg)
+    spec = WORKLOADS["freight_router"]
+    wf_id = compute_workflow_signature(spec.system_prompt, "freight_router")
+
+    tr_x, tr_y = generate_dataset("freight_router", n_per_class=24, seed=42, inject_duplicate_ratio=0.4, split="train")
+    ev_x, ev_y = generate_dataset("freight_router", n_per_class=10, seed=99, split="eval")
+
+    skill, rec, div = compiler.compile_from_pairs(wf_id, spec.name, tr_x, tr_y)
+    assert Path(rec.artifact_path).exists()
+    assert rec.val_accuracy >= 0.85
+
+    reloaded = CompiledSkill.load(rec.artifact_path)
+    evaluator = ShadowEvaluator(cfg)
+    report = evaluator.evaluate_batch(reloaded, ev_x, ev_y, frontier_avg_ms=spec.frontier_avg_ms)
+    assert report.agreement_on_confident >= 0.90
+    assert report.specialist_p50_ms < 25.0
+
+    # Verify HTML shadow audit export
+    html_out = write_shadow_audit_html(
+        tmp_path / "audit.html",
+        workflow_name=spec.name,
+        rec=rec,
+        div=div,
+        shadow=report,
+        monthly_calls=500_000,
+        frontier_monthly_usd=1170.0,
+        hotpath_monthly_usd=250.0,
+        frontier_ms=920.0,
+    )
+    html_text = html_out.read_text()
+    assert "Hotpath" in html_text and spec.name in html_text
+
+    # Verify OOD escalation
+    bouncer = ContinualBouncer(cfg)
+    bouncer.register_skill(reloaded, spec.system_prompt, tr_x[:40])
+    ood_hits = sum(
+        1 for p in OOD_EDGE_CASES[:6]
+        if bouncer.route(spec.system_prompt, p).action != "serve_specialist"
+    )
+    assert ood_hits >= 5
+
+
+def test_peft_lora_config_helper():
+    res = build_peft_lora_config(rank=8)
+    assert res["available"] is True
+    assert res["config"].r == 8
+
+
+def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
+    cfg = HotpathConfig(data_dir=tmp_path)
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    assert client.get("/health").json()["status"] == "ok"
+
+    boot_data = client.post("/api/demo/bootstrap").json()
+    assert len(boot_data["skills"]) == 3
+    assert boot_data["summary"]["specialist_hits"] > 0
+
+    frt_spec = WORKLOADS["freight_router"]
+    # 1. Standard OpenAI /v1/chat/completions
+    r_live = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "claude-sonnet",
+            "messages": [
+                {"role": "system", "content": frt_spec.system_prompt},
+                {"role": "user", "content": "Attached signed POD and Bill of Lading for load #55123 delivered clean."},
+            ],
+            "hotpath_workflow": "freight_router",
+        },
+    )
+    assert r_live.status_code == 200
+    body = r_live.json()
+    assert body["choices"][0]["message"]["content"] == "BOL_POD_UPLOAD"
+    assert body["hotpath"]["served_by"].startswith("skill:")
+
+    # 2. Structured JSON extraction mode via response_format
+    r_json = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "claude-sonnet",
+            "messages": [
+                {"role": "system", "content": frt_spec.system_prompt},
+                {"role": "user", "content": "Driver waited 4.5 hours at Chicago dock on load #78312, requesting $225 detention pay."},
+            ],
+            "response_format": {"type": "json_object"},
+            "hotpath_workflow": "freight_router",
+            "hotpath_required_fields": ["load_id", "hours"],
+        },
+    )
+    assert r_json.status_code == 200
+    parsed = json.loads(r_json.json()["choices"][0]["message"]["content"])
+    assert parsed["queue"] == "DETENTION_CLAIM"
+    assert parsed["load_id"] == "78312"
+
+    # 3. OpenAI SSE streaming (`stream=True`)
+    r_stream = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "claude-sonnet",
+            "messages": [
+                {"role": "system", "content": frt_spec.system_prompt},
+                {"role": "user", "content": "Attached signed POD and Bill of Lading for load #55123 delivered clean."},
+            ],
+            "stream": True,
+            "hotpath_workflow": "freight_router",
+        },
+    )
+    assert r_stream.status_code == 200
+    assert "text/event-stream" in r_stream.headers["content-type"]
+    assert "BOL_POD_UPLOAD" in r_stream.text and "[DONE]" in r_stream.text
+
+    # 4. Anthropic `/v1/messages` compatibility
+    r_anth = client.post(
+        "/v1/messages",
+        json={
+            "model": "claude-sonnet",
+            "system": frt_spec.system_prompt,
+            "messages": [
+                {"role": "user", "content": "Attached signed POD and Bill of Lading for load #55123 delivered clean."},
+            ],
+            "hotpath_workflow": "freight_router",
+        },
+    )
+    assert r_anth.status_code == 200
+    anth = r_anth.json()
+    assert anth["type"] == "message"
+    assert anth["content"][0]["text"] == "BOL_POD_UPLOAD"
+    assert anth["hotpath"]["served_by"].startswith("skill:")
+
+    # 5. Playground without system prompt (Freight + JSON + OOD)
+    r_pg_frt = client.post(
+        "/api/playground",
+        json={
+            "user_input": "Driver waited 4.5 hours past appointment at Chicago dock on load #78312, requesting detention pay.",
+            "json_mode": True,
+        },
+    )
+    pg_frt = r_pg_frt.json()
+    assert pg_frt["action"] == "serve_specialist"
+    assert pg_frt["structured_json"]["queue"] == "DETENTION_CLAIM"
+
+    r_pg_ood = client.post("/api/playground", json={"user_input": OOD_EDGE_CASES[0]})
+    assert r_pg_ood.json()["action"] == "escalate_to_frontier"
+
+    # 6. Prompt Drift Auto-Invalidation!
+    r_drift = client.post("/api/demo/drift")
+    assert r_drift.status_code == 200
+    assert r_drift.json()["hotpath"]["served_by"] == "drift_fallback"
+    assert r_drift.json()["hotpath"]["drift_detected"] is True
+    dash = client.get("/api/dashboard").json()
+    assert dash["summary"]["open_drift_alerts"] >= 1
+    assert any(s["status"] == "stale" for s in dash["skills"])

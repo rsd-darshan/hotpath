@@ -1,0 +1,194 @@
+{
+  "workload_benchmark": {
+    "workloads": [
+      {
+        "key": "support_triage",
+        "name": "E-Commerce Support Triage",
+        "frontier_model": "gpt-4o",
+        "raw_traces": 384,
+        "kept_traces": 187,
+        "unique_ratio": 0.487,
+        "dups_stripped": 197,
+        "artifact_size_kb": 1154.7,
+        "eval_samples": 120,
+        "confident_samples": 95,
+        "offload_rate_pct": 79.17,
+        "agreement_on_confident_pct": 95.79,
+        "overall_exact_agreement_pct": 91.67,
+        "frontier_avg_ms": 790.0,
+        "specialist_p50_ms": 1.224,
+        "specialist_p95_ms": 3.084,
+        "effective_mean_ms": 165.55,
+        "speedup_x": 645.4,
+        "cost_frontier_per_100k_usd": 148.0,
+        "cost_hotpath_per_100k_usd": 32.15,
+        "cost_reduction_pct": 78.27,
+        "promotion_passed": false
+      },
+      {
+        "key": "freight_router",
+        "name": "Freight Broker Email Router",
+        "frontier_model": "claude-sonnet",
+        "raw_traces": 384,
+        "kept_traces": 190,
+        "unique_ratio": 0.4948,
+        "dups_stripped": 194,
+        "artifact_size_kb": 1154.7,
+        "eval_samples": 120,
+        "confident_samples": 73,
+        "offload_rate_pct": 60.83,
+        "agreement_on_confident_pct": 97.26,
+        "overall_exact_agreement_pct": 89.17,
+        "frontier_avg_ms": 920.0,
+        "specialist_p50_ms": 1.327,
+        "specialist_p95_ms": 2.442,
+        "effective_mean_ms": 361.14,
+        "speedup_x": 693.3,
+        "cost_frontier_per_100k_usd": 234.0,
+        "cost_hotpath_per_100k_usd": 92.96,
+        "cost_reduction_pct": 60.27,
+        "promotion_passed": true
+      },
+      {
+        "key": "voice_receptionist",
+        "name": "Dental Voice Receptionist Router",
+        "frontier_model": "gpt-4o",
+        "raw_traces": 384,
+        "kept_traces": 171,
+        "unique_ratio": 0.4453,
+        "dups_stripped": 213,
+        "artifact_size_kb": 1154.7,
+        "eval_samples": 120,
+        "confident_samples": 115,
+        "offload_rate_pct": 95.83,
+        "agreement_on_confident_pct": 100.0,
+        "overall_exact_agreement_pct": 100.0,
+        "frontier_avg_ms": 710.0,
+        "specialist_p50_ms": 1.431,
+        "specialist_p95_ms": 4.571,
+        "effective_mean_ms": 30.95,
+        "speedup_x": 496.2,
+        "cost_frontier_per_100k_usd": 131.0,
+        "cost_hotpath_per_100k_usd": 6.87,
+        "cost_reduction_pct": 94.75,
+        "promotion_passed": true
+      }
+    ],
+    "aggregate": {
+      "mean_agreement_on_confident_pct": 97.68,
+      "mean_offload_rate_pct": 78.61,
+      "mean_specialist_p50_ms": 1.327,
+      "mean_frontier_ms": 806.7,
+      "mean_cost_reduction_pct": 77.76,
+      "ood_safe_escalation_pct": 100.0,
+      "ood_escalated": 12,
+      "ood_total": 12
+    },
+    "ood_samples": [
+      {
+        "input": "My dog ate the physical paper contract and I need maritime admiralty leg",
+        "action": "escalate_to_frontier",
+        "confidence": 0.438,
+        "ood_cosine": 0.165
+      },
+      {
+        "input": "Write a 500-word Shakespearean sonnet comparing distributed Paxos consen",
+        "action": "escalate_to_frontier",
+        "confidence": 0.8854,
+        "ood_cosine": 0.0737
+      },
+      {
+        "input": "Explain the quantum chromodynamics confinement mechanism for gluons in p",
+        "action": "escalate_to_frontier",
+        "confidence": 0.8169,
+        "ood_cosine": 0.1345
+      },
+      {
+        "input": "Our CEO wants a 5-year M&A valuation DCF model comparing three competing",
+        "action": "escalate_to_frontier",
+        "confidence": 0.433,
+        "ood_cosine": 0.0462
+      },
+      {
+        "input": "Can you debug this Rust lifetime borrow-checker error inside an async To",
+        "action": "escalate_to_frontier",
+        "confidence": 0.9287,
+        "ood_cosine": 0.1072
+      },
+      {
+        "input": "I'm suing your company for $2.4 million under EU GDPR Article 82 and my ",
+        "action": "escalate_to_frontier",
+        "confidence": 0.8274,
+        "ood_cosine": 0.0975
+      },
+      {
+        "input": "Translate this medieval Latin monastery charter into modern Icelandic po",
+        "action": "escalate_to_frontier",
+        "confidence": 0.937,
+        "ood_cosine": 0.0693
+      },
+      {
+        "input": "Help me plan a 14-day backpacking itinerary across Patagonia with alpine",
+        "action": "escalate_to_frontier",
+        "confidence": 0.9373,
+        "ood_cosine": 0.053
+      },
+      {
+        "input": "What is the exact chemical synthesis route for polymerizing biodegradabl",
+        "action": "escalate_to_frontier",
+        "confidence": 0.8167,
+        "ood_cosine": 0.0972
+      },
+      {
+        "input": "Negotiate a multi-year enterprise SLA indemnity cap exception with our p",
+        "action": "escalate_to_frontier",
+        "confidence": 0.9565,
+        "ood_cosine": 0.0442
+      },
+      {
+        "input": "Compose a jazz chord progression in F# minor with tritone substitutions ",
+        "action": "escalate_to_frontier",
+        "confidence": 0.6134,
+        "ood_cosine": 0.063
+      },
+      {
+        "input": "Compare PostgreSQL MVCC vacuum freeze thresholds against InnoDB undo log",
+        "action": "escalate_to_frontier",
+        "confidence": 0.7827,
+        "ood_cosine": 0.0561
+      }
+    ]
+  },
+  "continual_router_benchmark": {
+    "seeds": [
+      42,
+      123,
+      999,
+      7,
+      2024
+    ],
+    "summary": {
+      "naive_adamw": {
+        "avg_acc_mean": 60.07,
+        "avg_acc_std": 3.41,
+        "task0_retention_mean": 44.0,
+        "forgetting_mean": 26.1,
+        "forgetting_std": 3.81
+      },
+      "coupled_fisher_adamw": {
+        "avg_acc_mean": 59.87,
+        "avg_acc_std": 1.94,
+        "task0_retention_mean": 75.2,
+        "forgetting_mean": 0.3,
+        "forgetting_std": 1.08
+      },
+      "hotpath_decoupled_fisher": {
+        "avg_acc_mean": 63.87,
+        "avg_acc_std": 2.21,
+        "task0_retention_mean": 72.4,
+        "forgetting_mean": 3.2,
+        "forgetting_std": 2.8
+      }
+    }
+  }
+}
