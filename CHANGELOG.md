@@ -2,6 +2,12 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [0.7.0] - 2026-11-27
+### Added
+- **Gradual Canary Rollout (`canary_pct`: 10% / 25% / 50% / 100%)**: Per-skill traffic-splitting with automatic **Continuous Shadow Sampling** on held-back Frontier control calls.
+- **Real Human Banking77 Browser Audit Preset**: Bundled 320 real human-written fintech support queries (`PolyAI/banking77`, 10 intents) directly inside the Browser Shadow Audit Studio (`"Load Real Banking77 (Human)"`) so evaluators can test zero-synthetic production text in 1 click.
+- **`hotpath doctor` Preflight CLI**: Verifies Python/PyTorch/PEFT stack, SQLite WAL health, `weights_only=True` cartridge integrity, and security posture before deployment.
+
 ## [0.6.0] - 2026-11-27
 ### Added
 - **Portable Cartridge Bundles (`.hotpath.zip`)**: Export any compiled specialist cartridge with SHA-256 verified manifest (`GET /api/skills/{id}/export`) and safely import into staging/production VPCs (`POST /api/skills/import`, strictly loaded via `weights_only=True`).

@@ -81,6 +81,7 @@ class SkillRecord:
     min_ood_cosine: Optional[float] = None
     always_escalate_labels: List[str] = field(default_factory=list)
     version: int = 1
+    canary_pct: int = 100
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -185,7 +186,8 @@ class TraceStore:
                     confidence_threshold REAL,
                     min_ood_cosine REAL,
                     always_escalate_json TEXT NOT NULL DEFAULT '[]',
-                    version INTEGER NOT NULL DEFAULT 1
+                    version INTEGER NOT NULL DEFAULT 1,
+                    canary_pct INTEGER NOT NULL DEFAULT 100
                 );
 
                 CREATE TABLE IF NOT EXISTS skill_versions (
@@ -235,6 +237,7 @@ class TraceStore:
                 ("min_ood_cosine", "REAL"),
                 ("always_escalate_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("canary_pct", "INTEGER NOT NULL DEFAULT 100"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in s_cols:
@@ -353,8 +356,8 @@ class TraceStore:
                     avg_specialist_ms, avg_frontier_ms, created_at, updated_at,
                     prompt_hash, schema_hash,
                     shadow_confident_samples, shadow_escalated_samples,
-                    confidence_threshold, min_ood_cosine, always_escalate_json, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    confidence_threshold, min_ood_cosine, always_escalate_json, version, canary_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(skill_id) DO UPDATE SET
                     name=excluded.name,
                     status=excluded.status,
@@ -380,7 +383,8 @@ class TraceStore:
                         WHEN excluded.always_escalate_json != '[]' THEN excluded.always_escalate_json
                         ELSE skills.always_escalate_json
                     END,
-                    version=excluded.version
+                    version=excluded.version,
+                    canary_pct=skills.canary_pct
                 """,
                 (
                     skill.skill_id,
@@ -409,6 +413,7 @@ class TraceStore:
                     skill.min_ood_cosine,
                     json.dumps(skill.always_escalate_labels or []),
                     skill.version,
+                    int(skill.canary_pct),
                 ),
             )
             if record_version:
@@ -491,6 +496,7 @@ class TraceStore:
         confidence_threshold: Optional[float] = None,
         min_ood_cosine: Optional[float] = None,
         always_escalate_labels: Optional[List[str]] = None,
+        canary_pct: Optional[int] = None,
     ) -> Optional[SkillRecord]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM skills WHERE skill_id = ?", (skill_id,)).fetchone()
@@ -503,13 +509,14 @@ class TraceStore:
                 if always_escalate_labels is not None
                 else row["always_escalate_json"]
             )
+            new_canary = int(canary_pct) if canary_pct is not None else int(row["canary_pct"])
             conn.execute(
                 """
                 UPDATE skills
-                SET confidence_threshold = ?, min_ood_cosine = ?, always_escalate_json = ?, updated_at = ?
+                SET confidence_threshold = ?, min_ood_cosine = ?, always_escalate_json = ?, canary_pct = ?, updated_at = ?
                 WHERE skill_id = ?
                 """,
-                (new_conf, new_ood, new_esc, time.time(), skill_id),
+                (new_conf, new_ood, new_esc, new_canary, time.time(), skill_id),
             )
             updated = conn.execute("SELECT * FROM skills WHERE skill_id = ?", (skill_id,)).fetchone()
             return self._row_to_skill(updated) if updated else None
@@ -716,4 +723,5 @@ class TraceStore:
             min_ood_cosine=r["min_ood_cosine"] if "min_ood_cosine" in keys else None,
             always_escalate_labels=json.loads(r["always_escalate_json"]) if "always_escalate_json" in keys else [],
             version=r["version"] if "version" in keys else 1,
+            canary_pct=int(r["canary_pct"]) if "canary_pct" in keys else 100,
         )

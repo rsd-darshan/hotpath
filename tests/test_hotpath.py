@@ -418,4 +418,37 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert r_batch.json()["calls_sent"] == 20
     after_reqs = client.get("/api/dashboard").json()["summary"]["total_requests"]
     assert after_reqs == before_reqs + 20
+
+    # Gradual Canary Rollout (canary_pct=0 -> holds back to Frontier + runs continuous shadow sampling)
+    sup_sk = next(s for s in skills if "Support" in s["name"])
+    r_can = client.post(f"/api/skills/{sup_sk['skill_id']}/config", json={"canary_pct": 0})
+    assert r_can.status_code == 200 and r_can.json()["canary_pct"] == 0
+    sup_spec = WORKLOADS["support_triage"]
+    r_hold = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": sup_spec.system_prompt},
+                {"role": "user", "content": "Where is my package for order #99182?"},
+            ],
+            "hotpath_workflow": "support_triage",
+            "hotpath_mock_frontier_output": "WISMO_TRACKING",
+        },
+    )
+    assert r_hold.status_code == 200
+    assert "canary holdback" in r_hold.json()["hotpath"]["reason"].lower()
+    latest_trace = client.get("/api/dashboard").json()["recent_traces"][0]
+    assert latest_trace["shadow_skill_id"] == sup_sk["skill_id"]
+
+    # Bundled Real Human Banking77 Browser Audit Sample (zero synthetic templates)
+    r_bank = client.get("/api/audit/sample/banking77_real")
+    assert r_bank.status_code == 200
+    assert r_bank.json()["rows"] >= 300
+    r_bank_aud = client.post(
+        "/api/audit/run",
+        json={"name": "Real Banking77 Audit", "format": "jsonl", "content": r_bank.json()["content"]},
+    )
+    assert r_bank_aud.status_code == 200
+    assert r_bank_aud.json()["shadow"]["agreement_on_confident"] >= 0.88
     assert boot["status"] == "bootstrapped"

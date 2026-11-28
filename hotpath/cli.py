@@ -151,6 +151,61 @@ def cmd_audit(args: argparse.Namespace) -> None:
         print(f"Saved executive HTML report to {out_html}")
 
 
+def cmd_doctor(args: argparse.Namespace) -> None:
+    """Preflight diagnostic check for production VPC deployments."""
+    import torch
+    from .compiler import CompiledSkill
+    from .store import TraceStore
+
+    data_dir = Path(args.data_dir)
+    cfg = HotpathConfig(data_dir=data_dir)
+    cfg.ensure_dirs()
+
+    print("=== Hotpath Production Preflight Doctor ===")
+    print(f"Python:     {sys.version.split()[0]}")
+    print(f"PyTorch:    {torch.__version__} (CUDA available: {torch.cuda.is_available()})")
+
+    # Check optional PEFT / transformers
+    try:
+        import peft  # type: ignore
+        import transformers  # type: ignore
+
+        print(f"LoRA Stack: transformers {transformers.__version__} / peft {peft.__version__} [OK]")
+    except Exception:
+        print("LoRA Stack: not installed (optional; CPU torch_fast backend ready)")
+
+    # Check SQLite WAL read/write
+    store = TraceStore(cfg.db_path)
+    skills = store.list_skills()
+    print(f"SQLite WAL: {cfg.db_path} ({len(skills)} skills registered) [OK]")
+
+    # Verify all cartridges load strictly with weights_only=True
+    broken = 0
+    for sk in skills:
+        p = Path(sk.artifact_path)
+        if not p.exists():
+            print(f"  [WARN] Missing cartridge file: {p}")
+            broken += 1
+            continue
+        try:
+            CompiledSkill.load(p)
+        except Exception as exc:
+            print(f"  [FAIL] Cartridge {sk.skill_id} failed safe load: {exc}")
+            broken += 1
+    if skills and broken == 0:
+        print(f"Cartridges: All {len(skills)} cartridges verified via weights_only=True [OK]")
+
+    # Security / auth posture
+    admin_set = bool(os.environ.get("HOTPATH_ADMIN_TOKEN"))
+    oai_set = bool(os.environ.get("OPENAI_API_KEY"))
+    anth_set = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    print(f"Admin Auth: {'ENABLED (HOTPATH_ADMIN_TOKEN set)' if admin_set else 'OPEN (set HOTPATH_ADMIN_TOKEN before public deploy)'}")
+    print(f"Upstream:   OPENAI_API_KEY={'set' if oai_set else 'caller-forwarded'} | ANTHROPIC_API_KEY={'set' if anth_set else 'caller-forwarded'}")
+    if broken:
+        sys.exit(1)
+    print("Status:     HEALTHY")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="hotpath", description="Hotpath JIT compiler for AI agents")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -172,6 +227,10 @@ def main() -> None:
     a.add_argument("--report-out", default="")
     a.add_argument("--html-out", default="", help="Optional path for standalone HTML executive audit report")
     a.set_defaults(func=cmd_audit)
+
+    d = sub.add_parser("doctor", help="Run preflight diagnostics for SQLite WAL, cartridges, and security posture")
+    d.add_argument("--data-dir", default=os.environ.get("HOTPATH_DATA_DIR", "hotpath_data"))
+    d.set_defaults(func=cmd_doctor)
 
     args = p.parse_args()
     args.func(args)

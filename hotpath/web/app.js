@@ -332,6 +332,10 @@ function renderSkills(skills) {
     const toggleTarget = sk.status === "live" ? "paused" : "live";
     const toggleLabel = sk.status === "live" ? "Pause" : "Flip Live";
     const confThr = sk.confidence_threshold != null ? sk.confidence_threshold : 0.80;
+    const canaryPct = sk.canary_pct != null ? Number(sk.canary_pct) : 100;
+    const canaryOpts = [10, 25, 50, 100]
+      .map((p) => `<option value="${p}" ${p === canaryPct ? "selected" : ""}>Canary: ${p}% live (${100 - p}% shadow control)</option>`)
+      .join("");
     const pinned = (sk.always_escalate_labels || [])[0] || "";
     const labelOpts = `<option value="">None (offload all confident labels)</option>` +
       (sk.labels || []).map((l) => `<option value="${escapeHtml(l)}" ${l === pinned ? "selected" : ""}>Always escalate: ${escapeHtml(l)}</option>`).join("");
@@ -357,6 +361,12 @@ function renderSkills(skills) {
             <strong class="mono" id="thr-val-${escapeHtml(sk.skill_id)}">${Math.round(confThr * 100)}%</strong>
           </div>
           <input type="range" min="0.55" max="0.98" step="0.01" value="${confThr}" data-action="skill-thr" data-sid="${escapeHtml(sk.skill_id)}" />
+          <div class="guardrail-row" style="margin-top:2px;">
+            <span>Gradual Canary Rollout</span>
+          </div>
+          <select style="padding:5px 8px;font-size:11.5px;" data-action="skill-canary" data-sid="${escapeHtml(sk.skill_id)}">
+            ${canaryOpts}
+          </select>
           <div class="guardrail-row" style="margin-top:2px;">
             <span>High-Risk Pin</span>
           </div>
@@ -744,6 +754,14 @@ document.addEventListener("change", async (e) => {
         body: JSON.stringify({ confidence_threshold: Number(el.value) }),
       });
       showToast(`Updated confidence gate to ${Math.round(Number(el.value) * 100)}%`);
+    } else if (el.dataset.action === "skill-canary") {
+      const pct = Number(el.value);
+      await apiJson(`/api/skills/${el.dataset.sid}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canary_pct: pct }),
+      });
+      showToast(`Canary rollout set to ${pct}% live (${100 - pct}% continuous shadow control)`);
     } else if (el.dataset.action === "skill-pin") {
       const val = el.value ? [el.value] : [];
       await apiJson(`/api/skills/${el.dataset.sid}/config`, {
@@ -870,6 +888,7 @@ document.querySelectorAll(".preset-btn").forEach((b) => {
   });
 });
 
+document.getElementById("btn-load-sample-banking").addEventListener("click", () => loadAuditSample("banking77_real"));
 document.getElementById("btn-load-sample-freight").addEventListener("click", () => loadAuditSample("freight_router"));
 document.getElementById("btn-load-sample-voice").addEventListener("click", () => loadAuditSample("voice_receptionist"));
 document.getElementById("btn-run-audit").addEventListener("click", runBrowserAudit);

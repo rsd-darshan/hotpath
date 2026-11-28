@@ -94,6 +94,7 @@ class GuardrailUpdateRequest(BaseModel):
     confidence_threshold: Optional[float] = Field(default=None, ge=0.50, le=0.99)
     min_ood_cosine: Optional[float] = Field(default=None, ge=0.05, le=0.90)
     always_escalate_labels: Optional[List[str]] = None
+    canary_pct: Optional[int] = Field(default=None, ge=0, le=100)
 
 
 class RollbackRequest(BaseModel):
@@ -367,8 +368,15 @@ class HotpathEngine:
         escalated = False
         esc_decision = None
         schema_escalation_reason = None
+        canary_holdback = False
 
         if live_skill_ids and not wf_locked_to_nonlive and not drift_triggered and not bypass_specialist:
+            # Gradual Canary Rollout gate: hold back (100 - canary_pct)% to Frontier with continuous shadow sampling
+            if wf_skill is not None and wf_skill.status == "live" and wf_skill.canary_pct < 100:
+                if random.uniform(0.0, 100.0) >= float(wf_skill.canary_pct):
+                    canary_holdback = True
+
+        if live_skill_ids and not wf_locked_to_nonlive and not drift_triggered and not bypass_specialist and not canary_holdback:
             decision = self.bouncer.route(
                 system_prompt=system_prompt,
                 user_input=user_input,
@@ -462,6 +470,7 @@ class HotpathEngine:
             "escalated": escalated,
             "esc_decision": esc_decision,
             "schema_escalation_reason": schema_escalation_reason,
+            "canary_holdback": canary_holdback,
             "bypass_reason": "Multimodal/tool-calling request passed through to Frontier" if bypass_specialist else None,
         }
 
@@ -488,10 +497,16 @@ class HotpathEngine:
         frontier_pricing = self.config.price_for(model)
         f_cost = frontier_pricing.estimate_usd(p_tok, c_tok)
 
+        canary_holdback = bool(route_ctx.get("canary_holdback", False))
         shadow_sid = None
         shadow_out = None
         shadow_agreed = None
-        if wf_skill and wf_skill.status == "shadow" and wf_skill.skill_id in self.bouncer.skills:
+        should_shadow = (
+            wf_skill is not None
+            and wf_skill.skill_id in self.bouncer.skills
+            and (wf_skill.status == "shadow" or (wf_skill.status == "live" and canary_holdback))
+        )
+        if should_shadow:
             s_model = self.bouncer.skills[wf_skill.skill_id]
             s_pred = s_model.predict(
                 user_input=user_input,
@@ -513,6 +528,9 @@ class HotpathEngine:
         if drift_triggered:
             served_by = "drift_fallback"
             reason = drift_reason
+        elif canary_holdback and wf_skill is not None:
+            served_by = "frontier"
+            reason = f"Canary holdback ({wf_skill.canary_pct}% rollout) — served by Frontier with continuous shadow check"
         elif bypass_reason:
             served_by = "escalated_to_frontier"
             reason = bypass_reason
@@ -1122,7 +1140,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.6.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.7.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1171,7 +1189,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.6.0",
+                "version": "0.7.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1264,6 +1282,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             req.confidence_threshold,
             req.min_ood_cosine,
             req.always_escalate_labels,
+            req.canary_pct,
         )
         if not updated:
             return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
@@ -1460,6 +1479,20 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
 
     async def audit_sample(request: Request):
         key = request.path_params["key"]
+        if key == "banking77_real":
+            sample_path = Path(__file__).parent / "data" / "banking77_real_sample.jsonl"
+            if not sample_path.exists():
+                return JSONResponse({"detail": "Bundled Banking77 sample not found"}, status_code=404)
+            content = sample_path.read_text(encoding="utf-8").strip()
+            rows = len([ln for ln in content.splitlines() if ln.strip()])
+            return JSONResponse(
+                {
+                    "key": "banking77_real",
+                    "name": "Real Human Banking77 (10 Fintech Intents)",
+                    "rows": rows,
+                    "content": content,
+                }
+            )
         if key not in WORKLOADS:
             return JSONResponse({"detail": f"Unknown sample workload: {key}"}, status_code=404)
         spec = WORKLOADS[key]
