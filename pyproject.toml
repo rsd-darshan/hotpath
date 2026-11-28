@@ -4,12 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hotpath-ai"
-version = "0.9.0"
-description = "JIT compiler and continual-routing proxy for production AI agents: compile repetitive frontier LLM calls into fast, isolated specialist mini-models with automatic fallback."
+version = "1.0.0"
+description = "JIT compiler and continual-routing proxy for production AI agents: compile repetitive frontier LLM calls into fast, isolated specialist cartridges with automatic fallback."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Darshan Poudel", email = "poudeldarshan44@gmail.com" }]
 requires-python = ">=3.10"
+keywords = [
+    "llm",
+    "ai-agents",
+    "openai-proxy",
+    "anthropic-proxy",
+    "model-routing",
+    "continual-learning",
+    "distillation",
+    "lora",
+    "cost-optimization",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "torch>=2.0.0",
     "numpy>=1.24.0",
@@ -18,6 +39,12 @@ dependencies = [
     "httpx>=0.26.0",
     "pydantic>=2.5.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/rsd-darshan/hotpath"
+Repository = "https://github.com/rsd-darshan/hotpath"
+Issues = "https://github.com/rsd-darshan/hotpath/issues"
+Changelog = "https://github.com/rsd-darshan/hotpath/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 lora = [

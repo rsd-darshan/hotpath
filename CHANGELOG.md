@@ -2,6 +2,15 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.0.0] - 2026-11-27
+### Added
+- **Playground Side-by-Side Latency Race**: Live animated race bar contrasting sub-2ms Mini-Brain completion against the ~820ms Frontier API baseline directly in the Smart Bouncer verdict box.
+- **PyPI-Ready Package Metadata**: Full `pyproject.toml` classifiers, keywords, project URLs, and bundled static web + real Banking77 datasets.
+### Security & Deployment Hardening
+- Hardened `import_skill_bundle` with strict `skill_id` regex validation, uncompressed zip-entry size caps, isolated temp-directory `weights_only=True` pre-validation before touching `artifacts_dir`, and workflow ownership conflict checks.
+- Neutralized CSV formula injection (`=`, `+`, `-`, `@`) in `GET /api/traces/export?format=csv`.
+- Made `X-Frame-Options` env-configurable (`HOTPATH_FRAME_OPTIONS=NONE` for Hugging Face Spaces iframe compatibility), added `X-Hotpath-*` `expose_headers` and `Anthropic-Version` `allow_headers` to `CORSMiddleware`, and tightened client-side PII redactor `PHONE` & `CARD` regexes.
+
 ## [0.9.0] - 2026-11-27
 ### Added
 - **Client-Side PII Scrubber in Browser Shadow Audit Studio**: Detects emails, phone numbers, SSNs, credit card numbers, and API keys purely in browser JavaScript with a 1-click **"Redact PII Locally"** button before any byte leaves the user's machine.

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import random
+import re
 import tempfile
 import time
 import uuid
@@ -825,6 +826,8 @@ class HotpathEngine:
             for req_name in ("weights.pt", "weights.meta.json", "manifest.json"):
                 if req_name not in names:
                     raise ValueError(f"Cartridge bundle missing required entry: {req_name}")
+                if zf.getinfo(req_name).file_size > 25_000_000:
+                    raise ValueError(f"Uncompressed entry {req_name} exceeds 25 MB safety limit")
             pt_bytes = zf.read("weights.pt")
             meta_bytes = zf.read("weights.meta.json")
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
@@ -843,16 +846,29 @@ class HotpathEngine:
         sid = str(meta["skill_id"])
         wf_id = str(meta["workflow_id"])
         name = str(meta["name"])
-        existing = self.store.get_skill(sid)
-        next_v = (max(existing.version, self.store.max_skill_version(sid)) + 1) if existing else 1
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+            raise ValueError(f"Invalid skill_id in cartridge bundle: {sid!r}")
 
+        # Validate weights_only=True loading in an isolated temp dir BEFORE touching artifacts_dir
+        with tempfile.TemporaryDirectory() as td:
+            tmp_pt = Path(td) / "weights.pt"
+            tmp_pt.write_bytes(pt_bytes)
+            tmp_pt.with_suffix(".meta.json").write_bytes(meta_bytes)
+            CompiledSkill.load(tmp_pt)
+
+        existing = self.store.get_skill(sid)
+        wf_owner = self.store.get_skill_by_workflow(wf_id)
+        if wf_owner is not None and wf_owner.skill_id != sid:
+            raise ValueError(f"Workflow {wf_id} is already owned by skill {wf_owner.skill_id}")
+
+        next_v = (max(existing.version, self.store.max_skill_version(sid)) + 1) if existing else 1
         self.config.ensure_dirs()
-        target_pt = self.config.artifacts_dir / f"{sid}_v{next_v}.pt"
+        target_pt = (self.config.artifacts_dir / f"{sid}_v{next_v}.pt").resolve()
+        if not target_pt.is_relative_to(self.config.artifacts_dir.resolve()):
+            raise ValueError("Resolved cartridge artifact path escapes artifacts_dir")
         target_meta = target_pt.with_suffix(".meta.json")
         target_pt.write_bytes(pt_bytes)
         target_meta.write_bytes(meta_bytes)
-
-        # Strict weights_only=True load verifies tensors before touching SQLite/router
         loaded = CompiledSkill.load(target_pt)
         now = time.time()
         rec = SkillRecord(
@@ -1143,7 +1159,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.9.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.0.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1192,7 +1208,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.9.0",
+                "version": "1.0.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1414,9 +1430,14 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 ]
                 writer = csv.DictWriter(buf, fieldnames=fields)
                 writer.writeheader()
+                def _csv_safe(v: Any) -> Any:
+                    if isinstance(v, str) and v and v[0] in ("=", "+", "-", "@", "\t", "\r"):
+                        return "'" + v
+                    return v
+
                 for t in traces:
                     d = t.to_dict()
-                    writer.writerow({k: d.get(k, "") for k in fields})
+                    writer.writerow({k: _csv_safe(d.get(k, "")) for k in fields})
                 return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", "hotpath_traces.csv"
             lines = [json.dumps(t.to_dict()) for t in traces]
             return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"), "application/x-ndjson; charset=utf-8", "hotpath_traces.jsonl"
@@ -1455,7 +1476,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         try:
             res = await anyio.to_thread.run_sync(engine.import_skill_bundle, raw)
             return JSONResponse(res)
-        except ValueError as exc:
+        except (ValueError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     async def demo_stream_batch(request: Request):
@@ -1668,11 +1689,14 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
     if web_dir.exists():
         routes.append(Mount("/static", app=StaticFiles(directory=str(web_dir)), name="static"))
 
+    frame_opt = os.environ.get("HOTPATH_FRAME_OPTIONS", "DENY").strip()
+
     class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):
             response = await call_next(request)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
-            response.headers.setdefault("X-Frame-Options", "DENY")
+            if frame_opt and frame_opt.upper() != "NONE":
+                response.headers.setdefault("X-Frame-Options", frame_opt)
             response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
             response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
             return response
@@ -1688,7 +1712,21 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                     allow_origins=origins,
                     allow_credentials=False,
                     allow_methods=["GET", "POST", "OPTIONS"],
-                    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Hotpath-Workflow", "X-Hotpath-Admin"],
+                    allow_headers=[
+                        "Authorization",
+                        "Content-Type",
+                        "X-API-Key",
+                        "Anthropic-Version",
+                        "X-Hotpath-Workflow",
+                        "X-Hotpath-Admin",
+                    ],
+                    expose_headers=[
+                        "X-Hotpath-Served-By",
+                        "X-Hotpath-Latency-Ms",
+                        "X-Hotpath-Saved-Usd",
+                        "X-Hotpath-Confidence",
+                        "X-Hotpath-Drift-Detected",
+                    ],
                 )
             )
 

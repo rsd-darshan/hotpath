@@ -62,7 +62,7 @@ Evaluated on strictly unseen test phrasings across 3 enterprise agent workloads 
   - **Hotpath Clamped Decoupled Post-Step Fisher:** **`63.87 ± 2.21%` avg acc** · **`72.40%` Task-1 retention (+28.4 pp)** · **`3.20 ± 2.80%` forgetting (8x less forgetting)**
 
 - **HTTP Concurrency Stress Test (`benchmarks/stress_test.py`):** **400/400 (100%)** concurrent requests under 8 threads with full SQLite trace logging → **114.2 RPS**, **59.0 ms** full HTTP p50 on a single laptop CPU.
-- **Production Hardening & Interactive Control Plane (v0.9):**
+- **Production Hardening & Interactive Control Plane (v1.0):**
   - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, raw `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, JSONL/CSV trace export (`/api/traces/export`), and Prometheus `/metrics`
   - **Portable Signed Cartridges & Security:** Export/import SHA-256 verified `.hotpath.zip` bundles (`hotpath verify-bundle` CLI, `weights_only=True` tensors + `.meta.json`), optional `HOTPATH_ADMIN_TOKEN` Bearer auth (`hmac.compare_digest`), security response headers + `HOTPATH_CORS_ORIGINS` middleware, SQLite WAL + thread-safe locking, `hotpath doctor` preflight CLI, and zero-XSS delegated UI
   - **Gradual Canary Rollout & Zero-Leakage Observability:** Per-skill **Canary Rollout (`10% → 25% → 50% → 100%`)** with continuous shadow sampling on Frontier holdbacks, strictly held-out shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, **Monotonic Versioned 1-Click Rollback**, and **Live 20-Call Traffic Simulator**

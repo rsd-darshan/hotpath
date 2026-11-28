@@ -419,8 +419,22 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert imp_data["sha256_verified"] is True
     assert imp_data["skill"]["status"] == "shadow"
 
-    # Tampered zip must fail SHA-256 verification cleanly with 400
+    # Tampered zip & path-traversal skill_id must fail cleanly with 400
     assert c_prod.post("/api/skills/import", content=b"not-a-valid-zip").status_code == 400
+    import hashlib, io, zipfile
+    bad_buf = io.BytesIO()
+    bad_pt = b"dummy"
+    bad_meta = json.dumps({"skill_id": "../../evil", "workflow_id": "wf_x", "name": "Evil"}).encode("utf-8")
+    bad_man = json.dumps({
+        "bundle_format": "hotpath-cartridge-v1",
+        "sha256_weights": hashlib.sha256(bad_pt).hexdigest(),
+        "sha256_meta": hashlib.sha256(bad_meta).hexdigest(),
+    }).encode("utf-8")
+    with zipfile.ZipFile(bad_buf, "w") as zf:
+        zf.writestr("weights.pt", bad_pt)
+        zf.writestr("weights.meta.json", bad_meta)
+        zf.writestr("manifest.json", bad_man)
+    assert c_prod.post("/api/skills/import", content=bad_buf.getvalue()).status_code == 400
 
     # Live Traffic Simulator batch endpoint
     before_reqs = client.get("/api/dashboard").json()["summary"]["total_requests"]

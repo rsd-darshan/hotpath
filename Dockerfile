@@ -11,7 +11,8 @@ COPY examples ./examples
 
 RUN pip install --no-cache-dir -e .
 
+ENV HOTPATH_DATA_DIR=/app/hotpath_data
 EXPOSE 8000
 VOLUME ["/app/hotpath_data"]
 
-CMD ["hotpath", "serve", "--host", "0.0.0.0", "--port", "8000", "--data-dir", "/app/hotpath_data"]
+CMD ["hotpath", "serve", "--host", "0.0.0.0"]

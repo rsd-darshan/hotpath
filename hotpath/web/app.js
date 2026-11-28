@@ -334,7 +334,8 @@ function renderSkills(skills) {
     const toggleLabel = sk.status === "live" ? "Pause" : "Flip Live";
     const confThr = sk.confidence_threshold != null ? sk.confidence_threshold : 0.80;
     const canaryPct = sk.canary_pct != null ? Number(sk.canary_pct) : 100;
-    const canaryOpts = [10, 25, 50, 100]
+    const canaryChoices = Array.from(new Set([0, 10, 25, 50, 100, canaryPct])).sort((a, b) => a - b);
+    const canaryOpts = canaryChoices
       .map((p) => `<option value="${p}" ${p === canaryPct ? "selected" : ""}>Canary: ${p}% live (${100 - p}% shadow control)</option>`)
       .join("");
     const pinned = (sk.always_escalate_labels || [])[0] || "";
@@ -546,9 +547,24 @@ async function runPlayground() {
         }</div>`
       : "";
 
+    const speedupX = isSpec && d.latency_ms > 0 ? Math.max(1, Math.round(820 / d.latency_ms)) : 1;
+    const raceHtml = isSpec
+      ? `<div class="race-box">
+          <div class="race-row">
+            <div class="race-head"><span style="color:#86efac;">Hotpath Mini-Brain</span><span>${d.latency_ms} ms (${speedupX}x faster)</span></div>
+            <div class="race-track"><div id="race-spec-bar" class="race-fill-spec"></div></div>
+          </div>
+          <div class="race-row">
+            <div class="race-head"><span style="color:#fca5a5;">Frontier API Baseline</span><span>~820 ms</span></div>
+            <div class="race-track"><div id="race-front-bar" class="race-fill-front"></div></div>
+          </div>
+        </div>`
+      : "";
+
     box.innerHTML = `
       <div>${badge}</div>
-      <div style="margin-top:8px;">
+      ${raceHtml}
+      <div style="margin-top:4px;">
         <div style="font-size:12px;color:var(--muted)">Routed Skill</div>
         <div style="font-size:16px;font-weight:700">${escapeHtml(d.skill_name || "None")}</div>
       </div>
@@ -565,6 +581,16 @@ async function runPlayground() {
       ${wireHdrs}
       <div style="font-size:12px;color:var(--muted)">${escapeHtml(d.reason)}</div>
     `;
+    if (isSpec) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const sb = document.getElementById("race-spec-bar");
+          const fb = document.getElementById("race-front-bar");
+          if (sb) sb.style.width = "100%";
+          if (fb) fb.style.width = "100%";
+        });
+      });
+    }
   } catch (err) {
     showToast(`Playground error: ${err.message}`);
   }
@@ -573,8 +599,8 @@ async function runPlayground() {
 const PII_PATTERNS = [
   { name: "EMAIL", re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, token: "[EMAIL]" },
   { name: "SSN", re: /\b\d{3}-\d{2}-\d{4}\b/g, token: "[SSN]" },
-  { name: "CARD", re: /\b(?:\d[ -]*?){13,16}\b/g, token: "[CARD]" },
-  { name: "PHONE", re: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g, token: "[PHONE]" },
+  { name: "CARD", re: /(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)/g, token: "[CARD]" },
+  { name: "PHONE", re: /(?<!\w)(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s])\d{3}[-.\s]\d{4}\b/g, token: "[PHONE]" },
   { name: "API_KEY", re: /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,})\b/g, token: "[API_KEY]" },
 ];
 
