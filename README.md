@@ -116,10 +116,12 @@ client = OpenAI(
 
 See `examples/drop_in_openai_client.py`, `examples/drop_in_anthropic_client.py`, `examples/drop_in_langchain.py`, and `examples/drop_in_typescript.ts` (OpenAI JS SDK + Vercel AI SDK). Full release notes in [`CHANGELOG.md`](CHANGELOG.md).
 
-### 2b. 1-Click Cloud Demo Deployment
+### 2b. 1-Click Cloud Demo & Enterprise VPC Deployment
 
-Deploy an interactive public HTTPS demo (with Guided Tour + Browser Shadow Audit Studio) in minutes:
-- **Docker / VPC:** `docker compose up --build`
+Deploy an interactive public HTTPS demo or hardened self-hosted VPC proxy in minutes:
+- **Docker Local Demo:** `docker compose up --build`
+- **Production VPC + Prometheus:** [`docker-compose.prod.yml`](docker-compose.prod.yml) + [`deploy/prometheus.yml`](deploy/prometheus.yml) (`docker compose -f docker-compose.prod.yml --profile observability up -d`)
+- **Kubernetes (EKS / GKE):** [`deploy/k8s/deployment.yaml`](deploy/k8s/deployment.yaml)
 - **Render Blueprint:** [`render.yaml`](render.yaml)
 - **Fly.io:** [`fly.toml`](fly.toml) (`fly launch`)
 - **Hugging Face Spaces (Free Docker Space):** [`deploy/hf_space/README.md`](deploy/hf_space/README.md)

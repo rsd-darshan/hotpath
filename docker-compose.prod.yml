@@ -1,0 +1,39 @@
+services:
+  hotpath:
+    build: .
+    image: hotpath-ai:1.4.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      HOTPATH_DEMO_MODE: "0"
+      HOTPATH_AUTO_DEMO: "0"
+      HOTPATH_ALLOW_MOCK: "0"
+      HOTPATH_DATA_DIR: "/app/hotpath_data"
+      HOTPATH_ADMIN_TOKEN: "${HOTPATH_ADMIN_TOKEN:?Set HOTPATH_ADMIN_TOKEN in .env}"
+      HOTPATH_DRIFT_WEBHOOK_URL: "${HOTPATH_DRIFT_WEBHOOK_URL:-}"
+      HOTPATH_CORS_ORIGINS: "${HOTPATH_CORS_ORIGINS:-}"
+      HOTPATH_FRAME_OPTIONS: "DENY"
+    volumes:
+      - hotpath_prod_data:/app/hotpath_data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      hotpath:
+        condition: service_healthy
+
+volumes:
+  hotpath_prod_data:
