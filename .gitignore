@@ -11,3 +11,4 @@ sample_*.jsonl
 .DS_Store
 gtm/
 ROADMAP_PROGRESS.md
+assets/demo_frames/

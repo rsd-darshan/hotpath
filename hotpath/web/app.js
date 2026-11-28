@@ -159,7 +159,22 @@ function closeTour() {
 }
 
 async function apiJson(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const headers = Object.assign({}, opts.headers || {});
+  try {
+    const tok = sessionStorage.getItem("hotpath_admin_token");
+    if (tok && !headers.Authorization) {
+      headers.Authorization = `Bearer ${tok}`;
+    }
+  } catch (_) {}
+  let res = await fetch(url, Object.assign({}, opts, { headers }));
+  if (res.status === 401) {
+    const entered = window.prompt("This Hotpath instance requires an Admin Token (HOTPATH_ADMIN_TOKEN):");
+    if (entered && entered.trim()) {
+      try { sessionStorage.setItem("hotpath_admin_token", entered.trim()); } catch (_) {}
+      headers.Authorization = `Bearer ${entered.trim()}`;
+      res = await fetch(url, Object.assign({}, opts, { headers }));
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.detail || `Request failed (${res.status})`);

@@ -376,7 +376,10 @@ class TraceStore:
                     shadow_escalated_samples=excluded.shadow_escalated_samples,
                     confidence_threshold=COALESCE(excluded.confidence_threshold, skills.confidence_threshold),
                     min_ood_cosine=COALESCE(excluded.min_ood_cosine, skills.min_ood_cosine),
-                    always_escalate_json=excluded.always_escalate_json,
+                    always_escalate_json=CASE
+                        WHEN excluded.always_escalate_json != '[]' THEN excluded.always_escalate_json
+                        ELSE skills.always_escalate_json
+                    END,
                     version=excluded.version
                 """,
                 (
@@ -443,6 +446,14 @@ class TraceStore:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM skills ORDER BY created_at ASC").fetchall()
         return [self._row_to_skill(r) for r in rows]
+
+    def max_skill_version(self, skill_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS mv FROM skill_versions WHERE skill_id = ?",
+                (skill_id,),
+            ).fetchone()
+        return int(row["mv"]) if row else 0
 
     def list_skill_versions(self, skill_id: str) -> List[SkillVersionRecord]:
         with self._connect() as conn:

@@ -11,6 +11,7 @@ Features:
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import json
 import os
@@ -31,6 +32,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .audit_html import render_shadow_audit_html
+from .cli import deduplicated_stratified_split
 from .compiler import CompiledSkill, SkillCompiler
 from .config import HotpathConfig
 from .detector import HotpathDetector
@@ -190,12 +192,12 @@ class HotpathEngine:
         user_input: str,
         caller_auth: str = "",
         http_client: Optional[httpx.AsyncClient] = None,
-    ) -> Tuple[str, float, int, int]:
+    ) -> Tuple[str, float, int, int, Optional[Dict[str, Any]]]:
         if req.hotpath_mock_frontier_output is not None and self.config.allow_mock_frontier:
             sim_ms = float(req.hotpath_mock_frontier_ms or 780.0)
             p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 380
             c_tok = self._estimate_tokens(req.hotpath_mock_frontier_output) + 8
-            return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok
+            return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok, None
 
         # Prefer caller Authorization header to prevent open-relay billing drain
         auth_header = caller_auth.strip()
@@ -204,7 +206,7 @@ class HotpathEngine:
             if srv_key:
                 auth_header = f"Bearer {srv_key}"
 
-        if auth_header and not auth_header.endswith(("your-key", "sk-demo", "dummy")):
+        if auth_header and not auth_header.endswith(("your-key", "your-openai-key", "sk-demo", "dummy")):
             t0 = time.perf_counter()
             url = self.config.upstream_base_url.rstrip("/") + "/chat/completions"
             payload: Dict[str, Any] = {
@@ -235,11 +237,12 @@ class HotpathEngine:
                 if close_after:
                     await client.aclose()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            out = str(data["choices"][0]["message"].get("content") or "")
+            msg_obj = data["choices"][0]["message"]
+            out = str(msg_obj.get("content") or (json.dumps(msg_obj.get("tool_calls")) if msg_obj.get("tool_calls") else ""))
             usage = data.get("usage", {})
             p_tok = int(usage.get("prompt_tokens", self._estimate_tokens(system_prompt + user_input)))
             c_tok = int(usage.get("completion_tokens", self._estimate_tokens(out)))
-            return out, round(elapsed_ms, 2), p_tok, c_tok
+            return out, round(elapsed_ms, 2), p_tok, c_tok, data
 
         p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 420
         c_tok = 42
@@ -247,7 +250,7 @@ class HotpathEngine:
             f"[Frontier {req.model} Escalation Response] Handled complex, high-risk, schema-incomplete, "
             f"or drifted request directly on frontier model so the specialist never guesses."
         )
-        return fallback_reply, 820.0, p_tok, c_tok
+        return fallback_reply, 820.0, p_tok, c_tok, None
 
     async def _call_frontier_anthropic_async(
         self,
@@ -256,18 +259,18 @@ class HotpathEngine:
         user_input: str,
         caller_api_key: str = "",
         http_client: Optional[httpx.AsyncClient] = None,
-    ) -> Tuple[str, float, int, int]:
+    ) -> Tuple[str, float, int, int, Optional[Dict[str, Any]]]:
         if req.hotpath_mock_frontier_output is not None and self.config.allow_mock_frontier:
             sim_ms = float(req.hotpath_mock_frontier_ms or 860.0)
             p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 380
             c_tok = self._estimate_tokens(req.hotpath_mock_frontier_output) + 8
-            return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok
+            return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok, None
 
         api_key = caller_api_key.strip()
         if not api_key and self.config.allow_server_key_fallback:
             api_key = self.config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
 
-        if api_key and not api_key.endswith(("your-key", "sk-demo", "dummy")):
+        if api_key and not api_key.endswith(("your-key", "your-anthropic-key", "sk-demo", "dummy")):
             t0 = time.perf_counter()
             url = self.config.anthropic_base_url.rstrip("/") + "/messages"
             payload: Dict[str, Any] = {
@@ -303,10 +306,12 @@ class HotpathEngine:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             blocks = data.get("content", [])
             out = "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            if not out and blocks:
+                out = json.dumps(blocks)
             usage = data.get("usage", {})
             p_tok = int(usage.get("input_tokens", self._estimate_tokens(system_prompt + user_input)))
             c_tok = int(usage.get("output_tokens", self._estimate_tokens(out)))
-            return out, round(elapsed_ms, 2), p_tok, c_tok
+            return out, round(elapsed_ms, 2), p_tok, c_tok, data
 
         p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 420
         c_tok = 42
@@ -314,7 +319,7 @@ class HotpathEngine:
             f"[Anthropic {req.model} Escalation Response] Handled complex, high-risk, or drifted "
             f"request directly on Claude so the specialist never guesses."
         )
-        return fallback_reply, 880.0, p_tok, c_tok
+        return fallback_reply, 880.0, p_tok, c_tok, None
 
     def _evaluate_local_routing(
         self,
@@ -595,10 +600,10 @@ class HotpathEngine:
         if route_ctx["handled"]:
             return route_ctx["response"]
 
-        f_out, f_ms, p_tok, c_tok = await self._call_frontier_openai_async(
+        f_out, f_ms, p_tok, c_tok, raw_upstream = await self._call_frontier_openai_async(
             req, system_prompt, user_input, caller_auth=caller_auth, http_client=http_client
         )
-        return await anyio.to_thread.run_sync(
+        res = await anyio.to_thread.run_sync(
             self._record_frontier_result,
             req.model,
             system_prompt,
@@ -609,6 +614,11 @@ class HotpathEngine:
             p_tok,
             c_tok,
         )
+        if raw_upstream is not None:
+            # Preserve untouched upstream OpenAI body (including tool_calls & finish_reason)
+            raw_upstream["hotpath"] = res["hotpath"]
+            return raw_upstream
+        return res
 
     def handle_chat_completion(self, req: ChatCompletionRequest) -> Dict[str, Any]:
         """Synchronous convenience wrapper (used by demo bootstrap & local scripts)."""
@@ -645,10 +655,11 @@ class HotpathEngine:
             None,
             has_media_or_tools,
         )
+        raw_upstream_anth: Optional[Dict[str, Any]] = None
         if route_ctx["handled"]:
             oai_res = route_ctx["response"]
         else:
-            f_out, f_ms, p_tok, c_tok = await self._call_frontier_anthropic_async(
+            f_out, f_ms, p_tok, c_tok, raw_upstream_anth = await self._call_frontier_anthropic_async(
                 req, sys_txt.strip(), user_input, caller_api_key=caller_api_key, http_client=http_client
             )
             oai_res = await anyio.to_thread.run_sync(
@@ -662,6 +673,11 @@ class HotpathEngine:
                 p_tok,
                 c_tok,
             )
+
+        if raw_upstream_anth is not None:
+            # Preserve untouched upstream Anthropic body (including tool_use blocks & stop_reason)
+            raw_upstream_anth["hotpath"] = oai_res["hotpath"]
+            return raw_upstream_anth
 
         text = oai_res["choices"][0]["message"]["content"]
         return {
@@ -693,6 +709,7 @@ class HotpathEngine:
             schema_hash=s_hash,
         )
         self.store.resolve_drift_for_skill(rec.skill_id)
+        self._last_shadow_reports.pop(rec.skill_id, None)
         traces = self.store.get_traces(workflow_id=workflow_id, limit=60, frontier_only=True, holdout_only=False)
         self.bouncer.register_skill(compiled, sys_prompt, [t.user_input for t in traces] or [friendly])
         return {"skill": rec.to_dict(), "diversity": div_report.to_dict()}
@@ -740,6 +757,7 @@ class HotpathEngine:
         current.updated_at = time.time()
         self.store.upsert_skill(current, record_version=False)
         self.store.resolve_drift_for_skill(skill_id)
+        self._last_shadow_reports.pop(skill_id, None)
         return {"skill": current.to_dict(), "rolled_back_to_version": chosen.version}
 
     def run_shadow_test(self, skill_id: str, auto_promote: bool = False) -> Dict[str, Any]:
@@ -753,6 +771,7 @@ class HotpathEngine:
             limit=200,
             frontier_only=True,
             holdout_only=True,
+            prompt_hash=rec.prompt_hash or None,
         )
         if len(holdout_traces) < 6:
             raise ValueError(
@@ -972,12 +991,16 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         finally:
             await app.state.http_client.aclose()
 
+    audit_sem = anyio.Semaphore(2)
+
     def _require_admin(request: Request) -> Optional[JSONResponse]:
         token = engine.config.admin_token
         if not token:
             return None
         auth = request.headers.get("authorization", "")
-        if auth == f"Bearer {token}" or request.headers.get("x-hotpath-admin", "") == token:
+        bearer_ok = auth.startswith("Bearer ") and hmac.compare_digest(auth[7:], token)
+        hdr_ok = hmac.compare_digest(request.headers.get("x-hotpath-admin", ""), token)
+        if bearer_ok or hdr_ok:
             return None
         return JSONResponse({"detail": "Unauthorized: valid HOTPATH_ADMIN_TOKEN required"}, status_code=401)
 
@@ -994,7 +1017,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.4.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.5.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1043,7 +1066,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.4.0",
+                "version": "0.5.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1139,6 +1162,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         )
         if not updated:
             return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
+        engine._last_shadow_reports.pop(sid, None)
         return JSONResponse(updated.to_dict())
 
     async def list_versions(request: Request):
@@ -1168,6 +1192,9 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     async def playground(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         try:
             req = PlaygroundRequest.model_validate(await _read_json_bounded(request))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
@@ -1256,6 +1283,9 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return JSONResponse({"key": key, "name": spec.name, "rows": len(lines), "content": "\n".join(lines)})
 
     async def audit_run(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         try:
             body = await _read_json_bounded(request)
             req = BrowserAuditRequest.model_validate(body)
@@ -1292,9 +1322,9 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                     f"Need at least 20 valid (input, output) rows to run a Shadow Audit (found {len(inputs)})."
                 )
 
-            split = int(len(inputs) * 0.75)
-            tr_x, tr_y = inputs[:split], outputs[:split]
-            ev_x, ev_y = inputs[split:], outputs[split:]
+            tr_x, tr_y, ev_x, ev_y = deduplicated_stratified_split(inputs, outputs, train_ratio=0.75, seed=42)
+            if len(tr_x) < 6 or len(ev_x) < 4:
+                raise ValueError("Need at least 10 unique inputs across >= 2 classes for a zero-leakage holdout split.")
 
             with tempfile.TemporaryDirectory() as td:
                 audit_cfg = HotpathConfig(data_dir=Path(td), confidence_threshold=0.78, min_ood_cosine=0.20)
@@ -1340,7 +1370,8 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 }
 
         try:
-            result = await anyio.to_thread.run_sync(_execute_audit)
+            async with audit_sem:
+                result = await anyio.to_thread.run_sync(_execute_audit)
             return JSONResponse(result)
         except Exception as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)

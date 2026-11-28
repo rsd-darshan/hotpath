@@ -3,9 +3,9 @@
   "concurrency": 8,
   "success_specialist_count": 400,
   "success_rate_pct": 100.0,
-  "total_seconds": 3.501,
-  "throughput_rps": 114.2,
-  "http_p50_ms": 59.0,
-  "http_p95_ms": 141.11,
-  "http_p99_ms": 189.1
+  "total_seconds": 3.554,
+  "throughput_rps": 112.6,
+  "http_p50_ms": 66.21,
+  "http_p95_ms": 92.13,
+  "http_p99_ms": 154.91
 }

@@ -4,14 +4,51 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import random
 import sys
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Tuple
 
 from .audit_html import write_shadow_audit_html
 from .compiler import SkillCompiler
 from .config import HotpathConfig
 from .shadow import ShadowEvaluator
+
+
+def deduplicated_stratified_split(
+    inputs: List[str],
+    outputs: List[str],
+    train_ratio: float = 0.75,
+    seed: int = 42,
+) -> Tuple[List[str], List[str], List[str], List[str]]:
+    """Deduplicate exact normalized inputs and perform a seeded stratified train/holdout split."""
+    seen = set()
+    by_label: Dict[str, List[str]] = {}
+    for x, y in zip(inputs, outputs):
+        norm = " ".join(x.lower().split())
+        if norm in seen:
+            continue
+        seen.add(norm)
+        by_label.setdefault(y, []).append(x)
+
+    tr_x, tr_y, ev_x, ev_y = [], [], [], []
+    rng = random.Random(seed)
+    for lbl in sorted(by_label.keys()):
+        items = list(by_label[lbl])
+        rng.shuffle(items)
+        if len(items) < 2:
+            tr_x.extend(items)
+            tr_y.extend([lbl] * len(items))
+            continue
+        n_ev = max(1, int(round(len(items) * (1.0 - train_ratio))))
+        ev_items = items[:n_ev]
+        tr_items = items[n_ev:]
+        tr_x.extend(tr_items)
+        tr_y.extend([lbl] * len(tr_items))
+        ev_x.extend(ev_items)
+        ev_y.extend([lbl] * len(ev_items))
+    return tr_x, tr_y, ev_x, ev_y
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
@@ -20,7 +57,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
     cfg = HotpathConfig(data_dir=Path(args.data_dir))
     app = create_app(cfg)
-    if args.demo:
+    auto_demo = args.demo or os.environ.get("HOTPATH_AUTO_DEMO", "0").strip().lower() in ("1", "true", "yes")
+    if auto_demo:
         print("[hotpath] Bootstrapping 3 enterprise demo workloads (Support, Freight, Voice)...")
         res = app.state.engine.bootstrap_live_demo()
         s = res["summary"]
@@ -53,9 +91,10 @@ def cmd_audit(args: argparse.Namespace) -> None:
         print("Need at least 20 anonymized traces in JSONL ({'input': ..., 'output': ...}).")
         sys.exit(1)
 
-    split = int(len(inputs) * 0.75)
-    tr_x, tr_y = inputs[:split], outputs[:split]
-    ev_x, ev_y = inputs[split:], outputs[split:]
+    tr_x, tr_y, ev_x, ev_y = deduplicated_stratified_split(inputs, outputs, train_ratio=0.75, seed=42)
+    if len(tr_x) < 6 or len(ev_x) < 4:
+        print("Need at least 10 unique anonymized traces across >=2 classes.")
+        sys.exit(1)
 
     cfg = HotpathConfig(data_dir=Path(args.out_dir))
     compiler = SkillCompiler(cfg)
@@ -118,8 +157,8 @@ def main() -> None:
 
     s = sub.add_parser("serve", help="Start OpenAI-compatible Hotpath proxy + dashboard")
     s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8000)
-    s.add_argument("--data-dir", default="hotpath_data")
+    s.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    s.add_argument("--data-dir", default=os.environ.get("HOTPATH_DATA_DIR", "hotpath_data"))
     s.add_argument("--demo", action="store_true", help="Pre-load 3 live enterprise demo workflows")
     s.set_defaults(func=cmd_serve)
 

@@ -1,0 +1,35 @@
+{
+  "base_model": "distilgpt2",
+  "tasks": [
+    {
+      "task": "Freight Broker Email Router (Unseen Eval Templates)",
+      "classes": 6,
+      "train_samples": 96,
+      "adapter_size_kb": 601.8,
+      "trainable_params": 152064,
+      "total_params": 82069248,
+      "trainable_pct": 0.19,
+      "train_seconds": 77.31,
+      "eval_samples": 48,
+      "overall_accuracy_pct": 97.92,
+      "confident_offload_pct": 85.42,
+      "confident_parity_pct": 100.0,
+      "cpu_p50_ms": 62.12
+    },
+    {
+      "task": "Banking77 Top-8 Real Human Fintech Intents",
+      "classes": 8,
+      "train_samples": 192,
+      "adapter_size_kb": 607.9,
+      "trainable_params": 153600,
+      "total_params": 82072320,
+      "trainable_pct": 0.19,
+      "train_seconds": 259.41,
+      "eval_samples": 96,
+      "overall_accuracy_pct": 91.67,
+      "confident_offload_pct": 88.54,
+      "confident_parity_pct": 92.94,
+      "cpu_p50_ms": 51.6
+    }
+  ]
+}

@@ -303,11 +303,13 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
 
 
 def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
-    # 1. Admin Bearer auth blocks unauthenticated control-plane access
+    # 1. Admin Bearer auth blocks unauthenticated control-plane, playground, and audit access
     cfg_auth = HotpathConfig(data_dir=tmp_path / "auth_db", admin_token="secret-cto-token")
     app_auth = create_app(cfg_auth)
     c_auth = TestClient(app_auth)
     assert c_auth.get("/api/dashboard").status_code == 401
+    assert c_auth.post("/api/playground", json={"user_input": "hello"}).status_code == 401
+    assert c_auth.post("/api/audit/run", json={"content": ""}).status_code == 401
     assert c_auth.get("/api/dashboard", headers={"Authorization": "Bearer secret-cto-token"}).status_code == 200
 
     # 2. Safe weights_only=True sidecar, high-risk label pin, masking safety, and 1-click rollback
@@ -362,6 +364,26 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert r_rb.status_code == 200
     assert r_rb.json()["rolled_back_to_version"] == 1
     assert r_rb.json()["skill"]["status"] == "live"
+
+    # Recompiling after rollback MUST increment to v3 (never overwrite v2!) and preserve high-risk pins
+    client.post(f"/api/skills/{frt_sk['skill_id']}/config", json={"always_escalate_labels": ["INVOICE_AP_AUDIT"]})
+    r_v3 = client.post(f"/api/compile/{frt_sk['workflow_id']}", json={"name": frt_sk["name"]})
+    assert r_v3.status_code == 200
+    assert r_v3.json()["skill"]["version"] == 3
+    refreshed_frt = next(s for s in client.get("/api/dashboard").json()["skills"] if s["skill_id"] == frt_sk["skill_id"])
+    assert "INVOICE_AP_AUDIT" in refreshed_frt["always_escalate_labels"]
+
+    # Label-sorted + duplicate-heavy Browser Audit upload must deduplicate & stratify cleanly
+    xs_s, ys_s = generate_dataset("support_triage", n_per_class=14, seed=21, inject_duplicate_ratio=0.50)
+    sorted_pairs = sorted(zip(xs_s, ys_s), key=lambda p: p[1])
+    sorted_jsonl = "\n".join(json.dumps({"input": x, "output": y}) for x, y in sorted_pairs)
+    r_sorted_aud = client.post(
+        "/api/audit/run",
+        json={"name": "Sorted Support Upload", "format": "jsonl", "content": sorted_jsonl},
+    )
+    assert r_sorted_aud.status_code == 200
+    assert r_sorted_aud.json()["labels_count"] >= 4
+    assert r_sorted_aud.json()["shadow"]["samples_evaluated"] >= 6
 
     # Zero-leakage holdout shadow test + confusion matrix report
     r_sh = client.post(f"/api/skills/{frt_sk['skill_id']}/shadow")

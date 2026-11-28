@@ -85,6 +85,8 @@ class HFLoRASpecialist:
             base = AutoModelForSequenceClassification.from_pretrained(
                 self.base_model_name, num_labels=num_labels
             )
+            if base.config.pad_token_id is None and tok.pad_token_id is not None:
+                base.config.pad_token_id = tok.pad_token_id
             targets = ["q_proj", "v_proj", "query", "value", "c_attn"]
             # Pick target module names actually present in this backbone
             present = {n.split(".")[-1] for n, _ in base.named_modules()}

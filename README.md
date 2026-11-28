@@ -33,6 +33,17 @@ python benchmarks/run_real_dataset_benchmark.py
 
 ---
 
+## Pretrained Transformer PEFT LoRA Scaling Benchmark (`distilgpt2`)
+
+For workflows requiring pretrained Transformer representations on GPU/cloud, `hotpath/lora_backend.py` compiles physically isolated PEFT LoRA adapters (`adapter_model.safetensors`, `r=8`, `alpha=16`) on a frozen backbone. Verified on `distilgpt2` (82M params, CPU-reproducible via `python benchmarks/run_lora_benchmark.py`):
+
+| Benchmark Task | Trainable Params | Isolated Adapter Size | Overall Unseen Accuracy | Confident Offload | Confident Parity | CPU p50 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Freight Broker Email Router** (6 classes, unseen templates) | **0.19%** (152k / 82M) | **601.8 KB** | **97.92%** | 85.42% | **100.00%** | 62.12 ms |
+| **Banking77 Top-8 Real Human Intents** (`PolyAI/banking77`) | **0.19%** (153k / 82M) | **607.9 KB** | **91.67%** | 88.54% | **92.94%** | 51.60 ms |
+
+---
+
 ## Enterprise Workflow & Continual Router Benchmarks
 
 Evaluated on strictly unseen test phrasings across 3 enterprise agent workloads (with 50% injected skewed duplicate noise stripped automatically by Hotpath's anti-collapse diversity filter) on CPU:
@@ -98,7 +109,16 @@ client = OpenAI(
 )
 ```
 
-See `examples/drop_in_openai_client.py`.
+See `examples/drop_in_openai_client.py`, `examples/drop_in_anthropic_client.py`, and `examples/drop_in_langchain.py`.
+
+### 2b. 1-Click Cloud Demo Deployment
+
+Deploy an interactive public HTTPS demo (with Guided Tour + Browser Shadow Audit Studio) in minutes:
+- **Docker / VPC:** `docker compose up --build`
+- **Render Blueprint:** [`render.yaml`](render.yaml)
+- **Fly.io:** [`fly.toml`](fly.toml) (`fly launch`)
+- **Hugging Face Spaces (Free Docker Space):** [`deploy/hf_space/README.md`](deploy/hf_space/README.md)
+- **Product Walkthrough Video:** [`assets/hotpath_demo.mp4`](assets/hotpath_demo.mp4) (1080p, 49.5s)
 
 ### 3. Run an Offline 48-Hour Shadow Audit on Your Own Anonymized Logs
 

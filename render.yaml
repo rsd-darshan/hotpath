@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: hotpath-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: HOTPATH_DEMO_MODE
+        value: "1"
+      - key: HOTPATH_AUTO_DEMO
+        value: "1"
+      - key: HOTPATH_ALLOW_MOCK
+        value: "1"
+      - key: HOTPATH_DATA_DIR
+        value: "/tmp/hotpath_data"
+    dockerCommand: python -m hotpath.cli serve --demo --host 0.0.0.0

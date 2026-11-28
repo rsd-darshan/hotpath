@@ -359,7 +359,11 @@ class SkillCompiler:
         if self.store is None:
             raise RuntimeError("TraceStore is required for compile_workflow_from_store")
         existing = self.store.get_skill_by_workflow(workflow_id)
-        next_version = (existing.version + 1) if existing else 1
+        if existing:
+            max_v = max(existing.version, self.store.max_skill_version(existing.skill_id))
+            next_version = max_v + 1
+        else:
+            next_version = 1
 
         all_traces = self.store.get_traces(
             workflow_id=workflow_id,
@@ -368,13 +372,14 @@ class SkillCompiler:
             prompt_hash=prompt_hash or None,
         )
         if len(all_traces) < 10 and prompt_hash:
-            # Fallback if traces predate prompt_hash tagging
             all_traces = self.store.get_traces(workflow_id=workflow_id, limit=5000, frontier_only=True)
         if not all_traces:
             raise ValueError(f"No frontier traces found for workflow {workflow_id}")
 
-        # Reserve 20% stratified holdout traces for zero-leakage Shadow Evaluation
+        # Reserve 20% stratified holdout traces and explicitly mark training traces is_holdout=0
+        # so v2+ recompilations NEVER leak training samples into shadow holdout evaluation.
         holdout_ids: List[int] = []
+        train_ids: List[int] = []
         train_traces = []
         by_label: Dict[str, List] = {}
         for t in all_traces:
@@ -388,8 +393,13 @@ class SkillCompiler:
             for t in grp_copy[:n_hold]:
                 if t.id is not None:
                     holdout_ids.append(t.id)
-            train_traces.extend(grp_copy[n_hold:])
+            for t in grp_copy[n_hold:]:
+                train_traces.append(t)
+                if t.id is not None:
+                    train_ids.append(t.id)
 
+        if train_ids:
+            self.store.mark_traces_holdout(train_ids, is_holdout=False)
         if holdout_ids:
             self.store.mark_traces_holdout(holdout_ids, is_holdout=True)
         if len(train_traces) < 6:
