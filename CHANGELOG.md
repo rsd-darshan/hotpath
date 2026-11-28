@@ -2,6 +2,12 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.5.0] - 2026-11-27
+### Added
+- **Offline CI Cartridge Compiler (`hotpath compile`)**: Compile universal JSONL/CSV logs (plain, OpenAI `messages`, Helicone, LangSmith), enforce a holdout parity gate (`--min-parity`), and emit a SHA-256 signed `.hotpath.zip` bundle ready for `hotpath verify-bundle` and VPC import.
+- **Enterprise Observability & DevOps Kit**: Added importable Grafana dashboard (`deploy/grafana_hotpath_dashboard.json`), production VPC compose (`docker-compose.prod.yml`), Prometheus scrape config (`deploy/prometheus.yml`), and Kubernetes manifest (`deploy/k8s/deployment.yaml`).
+- **Multi-Python CI Matrix**: Expanded GitHub Actions CI across Python 3.10, 3.11, and 3.12.
+
 ## [1.4.0] - 2026-11-27
 ### Added
 - **OpenAPI 3.1 Spec & In-App API/CLI Reference (`GET /api/openapi.json`)**: One-click **"API & CLI Docs"** modal in the top bar exposing every proxy endpoint, control-plane route, and CLI subcommand.

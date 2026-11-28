@@ -586,3 +586,31 @@ def test_v13_universal_log_parser_and_trace_pruning(tmp_path: Path):
     assert r_pr.status_code == 200
     assert r_pr.json()["deleted_traces"] > 0
     assert client.get("/api/dashboard").json()["summary"]["total_requests"] == 50
+
+    # 5. Offline GitOps pipeline: `hotpath compile` -> `hotpath verify-bundle` -> `POST /api/skills/import`
+    import argparse
+    from hotpath.cli import cmd_compile, cmd_verify_bundle
+
+    logs_file = tmp_path / "ci_oai.jsonl"
+    logs_file.write_text("\n".join(oai_lines), encoding="utf-8")
+    out_zip = tmp_path / "ci_support.hotpath.zip"
+    cmd_compile(
+        argparse.Namespace(
+            logs=str(logs_file),
+            name="CI Support Skill",
+            workflow="ci_support",
+            system_prompt="Classify support messages",
+            min_parity=0.80,
+            force=False,
+            out=str(out_zip),
+        )
+    )
+    assert out_zip.exists()
+    cmd_verify_bundle(argparse.Namespace(bundle=str(out_zip)))
+
+    app_gitops = create_app(HotpathConfig(data_dir=tmp_path / "gitops_vpc"))
+    c_go = TestClient(app_gitops)
+    r_go = c_go.post("/api/skills/import", content=out_zip.read_bytes(), headers={"Content-Type": "application/zip"})
+    assert r_go.status_code == 200
+    assert r_go.json()["skill"]["name"] == "CI Support Skill"
+    assert r_go.json()["sha256_verified"] is True

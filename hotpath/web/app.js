@@ -930,6 +930,7 @@ document.getElementById("btn-api-docs").addEventListener("click", async () => {
       <div style="font-size:12.5px;font-weight:700;margin:8px 0 4px;">CLI Commands</div>
       <pre class="mono" style="background:#080d18;padding:10px;border-radius:8px;color:#86efac;white-space:pre-wrap;margin-bottom:12px;">hotpath serve --demo --port 8000     # Start OpenAI + Anthropic proxy &amp; dashboard
 hotpath audit logs.jsonl --html-out report.html   # Offline 48-hour shadow audit
+hotpath compile logs.jsonl --name "Router" --out skill.hotpath.zip  # GitOps CI compile
 hotpath bench                        # 5s local CPU latency, parity &amp; OOD benchmark
 hotpath doctor                       # Preflight WAL, weights_only &amp; auth check
 hotpath verify-bundle skill.hotpath.zip  # Cryptographic SHA-256 bundle verify

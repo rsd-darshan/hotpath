@@ -1187,7 +1187,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.4.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.5.0"})
 
     async def openapi_spec(_request: Request):
         return JSONResponse(
@@ -1195,7 +1195,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 "openapi": "3.1.0",
                 "info": {
                     "title": "Hotpath Proxy & Control Plane API",
-                    "version": "1.4.0",
+                    "version": "1.5.0",
                     "description": "Drop-in OpenAI & Anthropic JIT compiler proxy with physically isolated specialist cartridges, zero-leakage holdout shadow verification, drift auto-invalidation, and gradual canary rollouts.",
                 },
                 "paths": {
@@ -1267,7 +1267,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "1.4.0",
+                "version": "1.5.0",
                 "summary": engine.store.summary_metrics(),
                 "workflow_breakdown": engine.store.get_workflow_live_breakdown(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],

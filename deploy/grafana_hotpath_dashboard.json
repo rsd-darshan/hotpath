@@ -1,0 +1,63 @@
+{
+  "title": "Hotpath — AI Agent JIT Compiler & Proxy",
+  "uid": "hotpath-proxy-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "tags": ["hotpath", "llm", "ai-agents", "cost-optimization"],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Live Post-Compile Savings (%)",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "hotpath_live_savings_pct", "legendFormat": "Savings %" }],
+      "fieldConfig": { "defaults": { "unit": "percent", "color": { "mode": "thresholds" }, "thresholds": { "steps": [{ "color": "orange", "value": 0 }, { "color": "green", "value": 60 }] } } }
+    },
+    {
+      "id": 2,
+      "title": "Cumulative USD Saved",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "hotpath_savings_usd_total", "legendFormat": "USD Saved" }],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 3,
+      "title": "Mini-Brain Avg Latency (ms)",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "hotpath_specialist_avg_latency_ms", "legendFormat": "Avg ms" }],
+      "fieldConfig": { "defaults": { "unit": "ms" } }
+    },
+    {
+      "id": 4,
+      "title": "Open Drift Alerts",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "hotpath_open_drift_alerts", "legendFormat": "Open Drift Alerts" }],
+      "fieldConfig": { "defaults": { "thresholds": { "steps": [{ "color": "green", "value": 0 }, { "color": "red", "value": 1 }] } } }
+    },
+    {
+      "id": 5,
+      "title": "Traffic Split: Mini-Brain Offloads vs. Safe Frontier Escalations",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 16, "x": 0, "y": 6 },
+      "targets": [
+        { "expr": "rate(hotpath_specialist_hits_total[5m])", "legendFormat": "Mini-Brain Hits /s" },
+        { "expr": "rate(hotpath_safe_escalations_total[5m])", "legendFormat": "Safe Escalations /s" },
+        { "expr": "rate(hotpath_requests_total[5m])", "legendFormat": "Total Requests /s" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Compiled Cartridges (Live vs. Stale)",
+      "type": "timeseries",
+      "gridPos": { "h": 9, "w": 8, "x": 16, "y": 6 },
+      "targets": [
+        { "expr": "hotpath_skills_live", "legendFormat": "Live Cartridges" },
+        { "expr": "hotpath_skills_stale", "legendFormat": "Stale (Drifted)" }
+      ]
+    }
+  ]
+}

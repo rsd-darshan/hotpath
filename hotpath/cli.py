@@ -290,6 +290,81 @@ def cmd_bench(_args: argparse.Namespace) -> None:
         print(f"  - OOD + Multilingual Safe Escalation : {esc}/{len(all_ood)} ({esc / len(all_ood) * 100:.1f}%)")
 
 
+def cmd_compile(args: argparse.Namespace) -> None:
+    """Offline CI/CD cartridge compiler: logs -> holdout shadow gate -> SHA-256 signed .hotpath.zip bundle."""
+    import hashlib
+    import tempfile
+    import time
+    import zipfile
+    from .drift import hash_prompt
+    from .store import compute_workflow_signature
+
+    src_path = Path(args.logs)
+    if not src_path.exists():
+        print(f"Error: logs file not found: {src_path}", file=sys.stderr)
+        sys.exit(1)
+
+    fmt = "csv" if src_path.suffix.lower() == ".csv" else "jsonl"
+    inputs, outputs, detected_fmt = parse_audit_logs(src_path.read_text(encoding="utf-8"), fmt=fmt, max_rows=20000)
+    if len(inputs) < 20:
+        print(f"Error: need >= 20 valid rows ({detected_fmt}: found {len(inputs)}).", file=sys.stderr)
+        sys.exit(1)
+
+    tr_x, tr_y, ev_x, ev_y = deduplicated_stratified_split(inputs, outputs, train_ratio=0.75, seed=42)
+    if len(tr_x) < 6 or len(ev_x) < 4:
+        print("Error: need >= 10 unique inputs across >= 2 classes.", file=sys.stderr)
+        sys.exit(1)
+
+    wf_key = args.workflow or args.name.lower().replace(" ", "_")
+    wf_id = compute_workflow_signature(args.system_prompt or args.name, wf_key)
+    p_hash = hash_prompt(args.system_prompt) if args.system_prompt else ""
+
+    with tempfile.TemporaryDirectory() as td:
+        cfg = HotpathConfig(data_dir=Path(td), shadow_min_agreement=float(args.min_parity))
+        compiler = SkillCompiler(cfg)
+        skill, rec, div = compiler.compile_from_pairs(
+            workflow_id=wf_id,
+            name=args.name,
+            inputs=tr_x,
+            outputs=tr_y,
+            prompt_hash=p_hash,
+        )
+        evaluator = ShadowEvaluator(cfg)
+        rep = evaluator.evaluate_batch(skill, ev_x, ev_y, frontier_avg_ms=820.0)
+        print(
+            f"[hotpath] Compiled '{args.name}' ({detected_fmt}, {div.kept_count} unique) | "
+            f"Holdout Parity: {rep.agreement_on_confident * 100:.2f}% "
+            f"({rep.confident_samples}/{rep.samples_evaluated} confident) | p50: {rep.specialist_p50_ms:.2f}ms"
+        )
+        if rep.agreement_on_confident < float(args.min_parity) and not args.force:
+            print(
+                f"[FAIL] Holdout parity {rep.agreement_on_confident * 100:.2f}% < min-parity {args.min_parity * 100:.1f}%. "
+                "Use --force to export anyway.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+        pt_path = Path(rec.artifact_path)
+        meta_path = pt_path.with_suffix(".meta.json")
+        pt_bytes = pt_path.read_bytes()
+        meta_bytes = meta_path.read_bytes()
+        manifest = {
+            "bundle_format": "hotpath-cartridge-v1",
+            "exported_at": time.time(),
+            "skill": rec.to_dict(),
+            "shadow_parity": rep.agreement_on_confident,
+            "sha256_weights": hashlib.sha256(pt_bytes).hexdigest(),
+            "sha256_meta": hashlib.sha256(meta_bytes).hexdigest(),
+        }
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("weights.pt", pt_bytes)
+            zf.writestr("weights.meta.json", meta_bytes)
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        print(f"[hotpath] Exported SHA-256 signed cartridge bundle -> {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")
+
+
 def cmd_prune(args: argparse.Namespace) -> None:
     """Prune old SQLite traces and compact the WAL file for long-running VPC deployments."""
     from .store import TraceStore
@@ -332,6 +407,16 @@ def main() -> None:
 
     b = sub.add_parser("bench", help="Run a fast 5-second local CPU benchmark (parity, speedup, OOD + multilingual safety)")
     b.set_defaults(func=cmd_bench)
+
+    c = sub.add_parser("compile", help="Offline CI compiler: logs -> holdout gate -> signed .hotpath.zip bundle")
+    c.add_argument("logs", help="Path to JSONL/CSV logs (plain, OpenAI messages, Helicone, or LangSmith)")
+    c.add_argument("--name", required=True, help="Human-readable skill name")
+    c.add_argument("--workflow", default="", help="Optional workflow key matching X-Hotpath-Workflow")
+    c.add_argument("--system-prompt", default="", help="Optional system prompt for drift-guard prompt_hash")
+    c.add_argument("--min-parity", type=float, default=0.92, help="Minimum holdout confident parity to emit bundle")
+    c.add_argument("--force", action="store_true", help="Emit bundle even if holdout parity is below --min-parity")
+    c.add_argument("--out", required=True, help="Output .hotpath.zip path")
+    c.set_defaults(func=cmd_compile)
 
     pr = sub.add_parser("prune", help="Prune old traces from SQLite and checkpoint WAL")
     pr.add_argument("--data-dir", default=os.environ.get("HOTPATH_DATA_DIR", "hotpath_data"))
