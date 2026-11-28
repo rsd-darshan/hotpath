@@ -273,3 +273,99 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
     assert aud["shadow"]["agreement_on_confident"] >= 0.90
     assert aud["monthly_savings_usd"] > 0
     assert "<!DOCTYPE html>" in aud["html_report"]
+    assert len(aud["shadow"]["threshold_curve"]) >= 10
+    assert len(aud["shadow"]["confusion_matrix"]) >= 2
+
+    # 8. X-Hotpath-* headers + Real specialist_output stored in traces (never blank placeholder)
+    assert r_live.headers["x-hotpath-served-by"].startswith("skill:")
+    traces = client.get("/api/dashboard").json()["recent_traces"]
+    spec_traces = [t for t in traces if t["served_by"].startswith("skill:")]
+    assert spec_traces and all(t["specialist_output"] for t in spec_traces)
+
+    # 9. Prometheus /metrics endpoint
+    r_met = client.get("/metrics")
+    assert r_met.status_code == 200
+    assert "hotpath_requests_total" in r_met.text
+    assert "hotpath_specialist_hits_total" in r_met.text
+
+    # 10. Multimodal / tools pass-through to Frontier
+    r_tools = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gpt-4o",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "Attached POD"}, {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}],
+            "tools": [{"type": "function", "function": {"name": "lookup_load"}}],
+            "hotpath_workflow": "freight_router",
+        },
+    )
+    assert r_tools.status_code == 200
+    assert r_tools.json()["hotpath"]["served_by"] == "escalated_to_frontier"
+
+
+def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
+    # 1. Admin Bearer auth blocks unauthenticated control-plane access
+    cfg_auth = HotpathConfig(data_dir=tmp_path / "auth_db", admin_token="secret-cto-token")
+    app_auth = create_app(cfg_auth)
+    c_auth = TestClient(app_auth)
+    assert c_auth.get("/api/dashboard").status_code == 401
+    assert c_auth.get("/api/dashboard", headers={"Authorization": "Bearer secret-cto-token"}).status_code == 200
+
+    # 2. Safe weights_only=True sidecar, high-risk label pin, masking safety, and 1-click rollback
+    cfg = HotpathConfig(data_dir=tmp_path / "main_db")
+    app = create_app(cfg)
+    client = TestClient(app)
+    boot = client.post("/api/demo/bootstrap").json()
+    skills = client.get("/api/dashboard").json()["skills"]
+    assert len(skills) == 3
+
+    # Verify .meta.json sidecar exists alongside .pt for safe weights_only=True loading
+    for sk in skills:
+        pt_path = Path(sk["artifact_path"])
+        assert pt_path.exists()
+        assert pt_path.with_suffix(".meta.json").exists()
+
+    voice_sk = next(s for s in skills if "Voice" in s["name"])
+    frt_sk = next(s for s in skills if "Freight" in s["name"])
+
+    # Pin EMERGENCY_TOOTHACHE to always escalate -> must escalate even with high confidence
+    r_pin = client.post(
+        f"/api/skills/{voice_sk['skill_id']}/config",
+        json={"always_escalate_labels": ["EMERGENCY_TOOTHACHE"]},
+    )
+    assert r_pin.status_code == 200
+    r_pg = client.post(
+        "/api/playground",
+        json={"user_input": "I broke my front tooth eating lunch and I am in severe pain, need an emergency dentist today."},
+    )
+    assert r_pg.json()["action"] == "escalate_to_frontier"
+    assert "always-escalate" in r_pg.json()["reason"].lower()
+
+    # Router masking safety: pause Freight & Voice -> freight input must NOT hijack Support at router_conf=1.0
+    client.post(f"/api/skills/{frt_sk['skill_id']}/status", json={"status": "paused"})
+    client.post(f"/api/skills/{voice_sk['skill_id']}/status", json={"status": "paused"})
+    r_mask = client.post(
+        "/api/playground",
+        json={"user_input": "Driver waited 4.5 hours past appointment at Chicago dock on load #78312, requesting detention pay."},
+    )
+    assert r_mask.json()["action"] == "escalate_to_frontier"
+    assert r_mask.json()["router_confidence"] < 0.70
+
+    # Cartridge versioning & 1-click rollback: recompile v2 then rollback to v1
+    r_v2 = client.post(f"/api/compile/{frt_sk['workflow_id']}", json={"name": frt_sk["name"]})
+    assert r_v2.status_code == 200
+    assert r_v2.json()["skill"]["version"] == 2
+
+    r_vers = client.get(f"/api/skills/{frt_sk['skill_id']}/versions")
+    assert len(r_vers.json()["versions"]) >= 2
+
+    r_rb = client.post(f"/api/skills/{frt_sk['skill_id']}/rollback")
+    assert r_rb.status_code == 200
+    assert r_rb.json()["rolled_back_to_version"] == 1
+    assert r_rb.json()["skill"]["status"] == "live"
+
+    # Zero-leakage holdout shadow test + confusion matrix report
+    r_sh = client.post(f"/api/skills/{frt_sk['skill_id']}/shadow")
+    assert r_sh.status_code == 200
+    assert r_sh.json()["samples_evaluated"] >= 6
+    assert len(r_sh.json()["confusion_matrix"]) >= 2
+    assert boot["status"] == "bootstrapped"

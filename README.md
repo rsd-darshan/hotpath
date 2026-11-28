@@ -51,11 +51,12 @@ Evaluated on strictly unseen test phrasings across 3 enterprise agent workloads 
   - **Hotpath Clamped Decoupled Post-Step Fisher:** **`63.87 ± 2.21%` avg acc** · **`72.40%` Task-1 retention (+28.4 pp)** · **`3.20 ± 2.80%` forgetting (8x less forgetting)**
 
 - **HTTP Concurrency Stress Test (`benchmarks/stress_test.py`):** **400/400 (100%)** concurrent requests under 8 threads with full SQLite trace logging → **114.2 RPS**, **59.0 ms** full HTTP p50 on a single laptop CPU.
-- **OpenAI + Anthropic + Streaming + Drift Guard + Interactive Web Studio (v0.3):**
-  - Drop-in `/v1/chat/completions` (including `stream=True` SSE and `response_format={"type": "json_object"}`) and `/v1/messages` (Anthropic)
-  - **6-step Interactive Guided Tour** built directly into the dashboard (auto-opens for first-time visitors with live try-it buttons)
-  - **Browser Shadow Audit Studio** — drag-and-drop or paste JSONL/CSV traces (or load sample Freight/Voice logs) and download a standalone executive HTML report in 3 seconds
-  - **Live Telemetry SVG Charts** & clickable **Trace Inspector Modal**, automatic prompt/schema drift invalidation, PEFT LoRA GPU backend (`hotpath/lora_backend.py`), and Docker VPC deployment (`docker compose up`).
+- **Production Hardening & Interactive Control Plane (v0.4):**
+  - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, and Prometheus `/metrics`
+  - **Security & Safe Weights:** Optional Bearer Admin Auth (`HOTPATH_ADMIN_TOKEN`), safe `torch.load(..., weights_only=True)` + `.meta.json` cartridges (zero pickle execution), SQLite WAL + thread-safe locking, and zero-XSS delegated UI
+  - **Zero-Leakage Holdout Shadow Eval & Observability:** Strictly held-out shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, and **Versioned 1-Click Cartridge Rollback (`v2 -> v1`)**
+  - **Browser Shadow Audit Studio + Live Pareto Slider:** Drag-and-drop JSONL/CSV logs, slide the confidence threshold (`0.50 -> 0.98`) to explore Offload % vs. Confident Parity vs. Monthly $ Saved in real time, and download a standalone executive HTML report
+  - **6-Step Interactive Guided Tour**, auto-detected Hotpaths panel, live SVG telemetry charts, clickable Trace Inspector showing real specialist outputs, PEFT LoRA backend (`hotpath/lora_backend.py`), and Docker VPC deployment (`docker compose up`).
 
 Reproduce everything locally in ~25 seconds:
 

@@ -1,4 +1,12 @@
-"""Drop-in OpenAI & Anthropic-compatible ASGI proxy server (Starlette) + Hotpath Control Plane."""
+"""Drop-in OpenAI & Anthropic-compatible ASGI proxy (Starlette) + Hotpath v0.4 Control Plane.
+
+Features:
+- Non-blocking async routes (`anyio.to_thread.run_sync` for CPU/SQLite, shared `httpx.AsyncClient`)
+- Real upstream OpenAI (`/v1/chat/completions` + SSE) & Anthropic (`/v1/messages`) forwarding
+- Standard `X-Hotpath-*` response headers & `X-Hotpath-Workflow` request header
+- Multimodal / `tools` pass-through safety, optional Bearer Admin Auth (`HOTPATH_ADMIN_TOKEN`)
+- Zero-leakage holdout Shadow Testing, Per-Skill Guardrails, 1-Click Cartridge Rollback, Prometheus `/metrics`
+"""
 
 from __future__ import annotations
 
@@ -9,14 +17,16 @@ import os
 import tempfile
 import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
+import anyio
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -28,13 +38,15 @@ from .drift import DriftDetector, hash_prompt, hash_schema
 from .extractor import StructuredOutputAssembler
 from .router import ContinualBouncer
 from .shadow import ShadowEvaluator
-from .store import TraceRecord, TraceStore, compute_workflow_signature
+from .store import SkillRecord, TraceRecord, TraceStore, compute_workflow_signature
 from .workloads import OOD_EDGE_CASES, WORKLOADS, generate_dataset
 
 
 class ChatMessage(BaseModel):
     role: str
-    content: str
+    content: Any = ""
+    tool_calls: Optional[List[Dict[str, Any]]] = None
+    name: Optional[str] = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -44,6 +56,8 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: Optional[int] = 128
     stream: bool = False
     response_format: Optional[Dict[str, Any]] = None
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
     hotpath_workflow: Optional[str] = None
     hotpath_required_fields: Optional[List[str]] = None
     hotpath_mock_frontier_output: Optional[str] = None
@@ -52,10 +66,11 @@ class ChatCompletionRequest(BaseModel):
 
 class AnthropicMessageRequest(BaseModel):
     model: str = "claude-sonnet"
-    system: Optional[str] = ""
+    system: Optional[Any] = ""
     messages: List[ChatMessage]
     max_tokens: int = 128
     temperature: float = 0.0
+    tools: Optional[List[Dict[str, Any]]] = None
     hotpath_workflow: Optional[str] = None
     hotpath_mock_frontier_output: Optional[str] = None
     hotpath_mock_frontier_ms: Optional[float] = None
@@ -63,10 +78,21 @@ class AnthropicMessageRequest(BaseModel):
 
 class CompileRequest(BaseModel):
     name: Optional[str] = None
+    response_format: Optional[Dict[str, Any]] = None
 
 
 class StatusUpdateRequest(BaseModel):
     status: str = Field(..., pattern="^(shadow|live|paused|stale)$")
+
+
+class GuardrailUpdateRequest(BaseModel):
+    confidence_threshold: Optional[float] = Field(default=None, ge=0.50, le=0.99)
+    min_ood_cosine: Optional[float] = Field(default=None, ge=0.05, le=0.90)
+    always_escalate_labels: Optional[List[str]] = None
+
+
+class RollbackRequest(BaseModel):
+    version: Optional[int] = None
 
 
 class PlaygroundRequest(BaseModel):
@@ -86,8 +112,37 @@ class BrowserAuditRequest(BaseModel):
     frontier_ms: float = Field(default=820.0, ge=50.0, le=30_000.0)
 
 
+def _extract_text_and_check_multimodal(content: Any) -> Tuple[str, bool]:
+    """Handle OpenAI/Anthropic string, None, or multimodal list content safely."""
+    if content is None:
+        return "", False
+    if isinstance(content, str):
+        return content, False
+    if isinstance(content, list):
+        parts: List[str] = []
+        has_media = False
+        for block in content:
+            if isinstance(block, dict):
+                btype = str(block.get("type", ""))
+                if btype == "text":
+                    parts.append(str(block.get("text", "")))
+                else:
+                    has_media = True
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(p for p in parts if p), has_media
+    return str(content), False
+
+
+class UpstreamHTTPError(Exception):
+    def __init__(self, status_code: int, body: Any):
+        super().__init__(f"Upstream HTTP {status_code}")
+        self.status_code = status_code
+        self.body = body
+
+
 class HotpathEngine:
-    """Orchestrates trace capture, drift invalidation, compilation, continual routing, JSON extraction, and shadow eval."""
+    """Orchestrates trace capture, drift invalidation, versioned compilation, continual routing, and shadow eval."""
 
     def __init__(self, config: Optional[HotpathConfig] = None):
         self.config = config or HotpathConfig()
@@ -99,6 +154,7 @@ class HotpathEngine:
         self.shadow = ShadowEvaluator(self.config, self.store)
         self.drift = DriftDetector()
         self.assembler = StructuredOutputAssembler()
+        self._last_shadow_reports: Dict[str, Dict[str, Any]] = {}
         self._load_existing_skills()
 
     def _load_existing_skills(self) -> None:
@@ -117,36 +173,69 @@ class HotpathEngine:
     def _estimate_tokens(self, text: str) -> int:
         return max(1, int(len((text or "").split()) * 1.35))
 
-    def _call_frontier(
+    def _skill_threshold_map(self, skills: Dict[str, SkillRecord]) -> Dict[str, Dict[str, Any]]:
+        return {
+            sid: {
+                "confidence_threshold": s.confidence_threshold,
+                "min_ood_cosine": s.min_ood_cosine,
+                "always_escalate_labels": s.always_escalate_labels,
+            }
+            for sid, s in skills.items()
+        }
+
+    async def _call_frontier_openai_async(
         self,
         req: ChatCompletionRequest,
         system_prompt: str,
         user_input: str,
-    ) -> tuple[str, float, int, int]:
-        if req.hotpath_mock_frontier_output is not None:
+        caller_auth: str = "",
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> Tuple[str, float, int, int]:
+        if req.hotpath_mock_frontier_output is not None and self.config.allow_mock_frontier:
             sim_ms = float(req.hotpath_mock_frontier_ms or 780.0)
             p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 380
             c_tok = self._estimate_tokens(req.hotpath_mock_frontier_output) + 8
             return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok
 
-        api_key = self.config.upstream_api_key or os.environ.get("OPENAI_API_KEY", "")
-        if api_key:
+        # Prefer caller Authorization header to prevent open-relay billing drain
+        auth_header = caller_auth.strip()
+        if not auth_header and self.config.allow_server_key_fallback:
+            srv_key = self.config.upstream_api_key or os.environ.get("OPENAI_API_KEY", "")
+            if srv_key:
+                auth_header = f"Bearer {srv_key}"
+
+        if auth_header and not auth_header.endswith(("your-key", "sk-demo", "dummy")):
             t0 = time.perf_counter()
             url = self.config.upstream_base_url.rstrip("/") + "/chat/completions"
             payload: Dict[str, Any] = {
                 "model": req.model,
-                "messages": [m.model_dump() for m in req.messages],
+                "messages": [m.model_dump(exclude_none=True) for m in req.messages],
                 "temperature": req.temperature,
                 "max_tokens": req.max_tokens,
             }
             if req.response_format:
                 payload["response_format"] = req.response_format
-            with httpx.Client(timeout=30.0) as client:
-                resp = client.post(url, json=payload, headers={"Authorization": f"Bearer {api_key}"})
-                resp.raise_for_status()
+            if req.tools:
+                payload["tools"] = req.tools
+            if req.tool_choice is not None:
+                payload["tool_choice"] = req.tool_choice
+
+            client = http_client or httpx.AsyncClient(timeout=30.0)
+            close_after = http_client is None
+            try:
+                resp = await client.post(url, json=payload, headers={"Authorization": auth_header})
+                if resp.status_code >= 400:
+                    try:
+                        err_body = resp.json()
+                    except Exception:
+                        err_body = {"error": {"message": resp.text}}
+                    raise UpstreamHTTPError(resp.status_code, err_body)
                 data = resp.json()
+            finally:
+                if close_after:
+                    await client.aclose()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            out = data["choices"][0]["message"]["content"]
+            out = str(data["choices"][0]["message"].get("content") or "")
             usage = data.get("usage", {})
             p_tok = int(usage.get("prompt_tokens", self._estimate_tokens(system_prompt + user_input)))
             c_tok = int(usage.get("completion_tokens", self._estimate_tokens(out)))
@@ -155,34 +244,104 @@ class HotpathEngine:
         p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 420
         c_tok = 42
         fallback_reply = (
-            f"[Frontier {req.model} Escalation Response] Handled complex, schema-incomplete, or drifted "
-            f"request directly on frontier model so the specialist never guesses."
+            f"[Frontier {req.model} Escalation Response] Handled complex, high-risk, schema-incomplete, "
+            f"or drifted request directly on frontier model so the specialist never guesses."
         )
         return fallback_reply, 820.0, p_tok, c_tok
 
-    def handle_chat_completion(self, req: ChatCompletionRequest) -> Dict[str, Any]:
-        sys_parts = [m.content for m in req.messages if m.role == "system"]
-        usr_parts = [m.content for m in req.messages if m.role == "user"]
-        system_prompt = "\n".join(sys_parts).strip()
-        user_input = "\n".join(usr_parts).strip()
-        if not user_input:
-            raise ValueError("Request must include at least one user message")
+    async def _call_frontier_anthropic_async(
+        self,
+        req: AnthropicMessageRequest,
+        system_prompt: str,
+        user_input: str,
+        caller_api_key: str = "",
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> Tuple[str, float, int, int]:
+        if req.hotpath_mock_frontier_output is not None and self.config.allow_mock_frontier:
+            sim_ms = float(req.hotpath_mock_frontier_ms or 860.0)
+            p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 380
+            c_tok = self._estimate_tokens(req.hotpath_mock_frontier_output) + 8
+            return req.hotpath_mock_frontier_output, sim_ms, p_tok, c_tok
 
-        wf_id = compute_workflow_signature(system_prompt, req.hotpath_workflow or "")
+        api_key = caller_api_key.strip()
+        if not api_key and self.config.allow_server_key_fallback:
+            api_key = self.config.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+
+        if api_key and not api_key.endswith(("your-key", "sk-demo", "dummy")):
+            t0 = time.perf_counter()
+            url = self.config.anthropic_base_url.rstrip("/") + "/messages"
+            payload: Dict[str, Any] = {
+                "model": req.model,
+                "max_tokens": req.max_tokens,
+                "temperature": req.temperature,
+                "messages": [m.model_dump(exclude_none=True) for m in req.messages],
+            }
+            if system_prompt:
+                payload["system"] = system_prompt
+            if req.tools:
+                payload["tools"] = req.tools
+
+            headers = {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            client = http_client or httpx.AsyncClient(timeout=30.0)
+            close_after = http_client is None
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+                if resp.status_code >= 400:
+                    try:
+                        err_body = resp.json()
+                    except Exception:
+                        err_body = {"error": {"message": resp.text}}
+                    raise UpstreamHTTPError(resp.status_code, err_body)
+                data = resp.json()
+            finally:
+                if close_after:
+                    await client.aclose()
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            blocks = data.get("content", [])
+            out = "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            usage = data.get("usage", {})
+            p_tok = int(usage.get("input_tokens", self._estimate_tokens(system_prompt + user_input)))
+            c_tok = int(usage.get("output_tokens", self._estimate_tokens(out)))
+            return out, round(elapsed_ms, 2), p_tok, c_tok
+
+        p_tok = self._estimate_tokens(system_prompt) + self._estimate_tokens(user_input) + 420
+        c_tok = 42
+        fallback_reply = (
+            f"[Anthropic {req.model} Escalation Response] Handled complex, high-risk, or drifted "
+            f"request directly on Claude so the specialist never guesses."
+        )
+        return fallback_reply, 880.0, p_tok, c_tok
+
+    def _evaluate_local_routing(
+        self,
+        model: str,
+        system_prompt: str,
+        user_input: str,
+        workflow_hint: str,
+        response_format: Optional[Dict[str, Any]],
+        required_fields: Optional[List[str]],
+        bypass_specialist: bool = False,
+    ) -> Dict[str, Any]:
+        """Synchronous CPU/SQLite routing & drift check (designed to run off the event loop)."""
+        wf_id = compute_workflow_signature(system_prompt, workflow_hint)
+        p_hash = hash_prompt(system_prompt)
         all_skills = {s.skill_id: s for s in self.store.list_skills()}
         wf_skill = self.store.get_skill_by_workflow(wf_id)
 
-        # 0. Prompt / JSON-Schema Drift Auto-Invalidation Gate
         drift_triggered = False
         drift_reason = None
         if wf_skill is not None and wf_skill.status in ("live", "shadow"):
             ev = self.drift.check(
                 skill_id=wf_skill.skill_id,
-                workflow_key=req.hotpath_workflow or wf_id,
+                workflow_key=workflow_hint or wf_id,
                 compiled_prompt_hash=wf_skill.prompt_hash,
                 compiled_schema_hash=wf_skill.schema_hash,
                 incoming_system_prompt=system_prompt,
-                incoming_schema=req.response_format,
+                incoming_schema=response_format,
             )
             if ev is not None:
                 drift_triggered = True
@@ -193,38 +352,37 @@ class HotpathEngine:
                 all_skills[wf_skill.skill_id].status = "stale"
 
         live_skill_ids = {sid for sid, s in all_skills.items() if s.status == "live"}
-        frontier_pricing = self.config.price_for(req.model)
+        frontier_pricing = self.config.price_for(model)
         spec_pricing = self.config.price_for("hotpath-specialist")
-
         wf_locked_to_nonlive = wf_skill is not None and wf_skill.status in ("shadow", "paused", "stale")
+
         escalated = False
         esc_decision = None
         schema_escalation_reason = None
 
-        # 1. Try routing to a LIVE specialist cartridge
-        if live_skill_ids and not wf_locked_to_nonlive and not drift_triggered:
+        if live_skill_ids and not wf_locked_to_nonlive and not drift_triggered and not bypass_specialist:
             decision = self.bouncer.route(
                 system_prompt=system_prompt,
                 user_input=user_input,
                 workflow_id=wf_id if wf_id in self.bouncer.workflow_to_skill else None,
                 allowed_skill_ids=live_skill_ids,
+                skill_thresholds=self._skill_threshold_map(all_skills),
             )
             if decision.action == "serve_specialist" and decision.output is not None and decision.skill_id:
                 final_output = decision.output
                 json_valid = True
                 extracted_payload = None
 
-                # If JSON response_format or required fields requested, run strict structured extraction
                 wants_json = (
-                    (req.response_format and req.response_format.get("type") in ("json_object", "json_schema"))
-                    or bool(req.hotpath_required_fields)
+                    (response_format and response_format.get("type") in ("json_object", "json_schema"))
+                    or bool(required_fields)
                 )
                 if wants_json:
                     ext = self.assembler.assemble(
                         queue_label=decision.output,
                         confidence=decision.specialist_confidence,
                         user_input=user_input,
-                        required_fields=req.hotpath_required_fields,
+                        required_fields=required_fields,
                     )
                     if ext.valid:
                         final_output = ext.json_text
@@ -247,7 +405,7 @@ class HotpathEngine:
                             workflow_id=wf_id,
                             system_prompt=system_prompt,
                             user_input=user_input,
-                            frontier_model=req.model,
+                            frontier_model=model,
                             frontier_output="",
                             served_by=f"skill:{decision.skill_id}",
                             routed_skill_id=decision.skill_id,
@@ -257,6 +415,8 @@ class HotpathEngine:
                             actual_cost_usd=a_cost,
                             prompt_tokens=p_tok,
                             completion_tokens=c_tok,
+                            specialist_output=final_output,
+                            prompt_hash=p_hash,
                         )
                     )
                     meta: Dict[str, Any] = {
@@ -270,22 +430,56 @@ class HotpathEngine:
                     }
                     if extracted_payload is not None:
                         meta["structured_json"] = extracted_payload
-                    return self._format_openai_response(
-                        content=final_output,
-                        model=f"hotpath/{decision.skill_id}",
-                        prompt_tokens=p_tok,
-                        completion_tokens=c_tok,
-                        hotpath_meta=meta,
-                    )
+                    return {
+                        "handled": True,
+                        "response": self._format_openai_response(
+                            content=final_output,
+                            model=f"hotpath/{decision.skill_id}",
+                            prompt_tokens=p_tok,
+                            completion_tokens=c_tok,
+                            hotpath_meta=meta,
+                        ),
+                    }
             else:
                 escalated = decision.action == "escalate_to_frontier"
                 esc_decision = decision
 
-        # 2. Call Frontier (normal recording, shadow mode, drift fallback, or safe OOD/schema escalation)
-        f_out, f_ms, p_tok, c_tok = self._call_frontier(req, system_prompt, user_input)
+        return {
+            "handled": False,
+            "wf_id": wf_id,
+            "prompt_hash": p_hash,
+            "wf_skill": wf_skill,
+            "drift_triggered": drift_triggered,
+            "drift_reason": drift_reason,
+            "escalated": escalated,
+            "esc_decision": esc_decision,
+            "schema_escalation_reason": schema_escalation_reason,
+            "bypass_reason": "Multimodal/tool-calling request passed through to Frontier" if bypass_specialist else None,
+        }
+
+    def _record_frontier_result(
+        self,
+        model: str,
+        system_prompt: str,
+        user_input: str,
+        route_ctx: Dict[str, Any],
+        f_out: str,
+        f_ms: float,
+        p_tok: int,
+        c_tok: int,
+    ) -> Dict[str, Any]:
+        wf_id = route_ctx["wf_id"]
+        wf_skill: Optional[SkillRecord] = route_ctx["wf_skill"]
+        drift_triggered = route_ctx["drift_triggered"]
+        drift_reason = route_ctx["drift_reason"]
+        escalated = route_ctx["escalated"]
+        esc_decision = route_ctx["esc_decision"]
+        schema_escalation_reason = route_ctx["schema_escalation_reason"]
+        bypass_reason = route_ctx["bypass_reason"]
+
+        frontier_pricing = self.config.price_for(model)
         f_cost = frontier_pricing.estimate_usd(p_tok, c_tok)
 
-        # 3. Shadow evaluation if workflow skill is currently in SHADOW mode
         shadow_sid = None
         shadow_out = None
         shadow_agreed = None
@@ -293,23 +487,27 @@ class HotpathEngine:
             s_model = self.bouncer.skills[wf_skill.skill_id]
             s_pred = s_model.predict(
                 user_input=user_input,
-                confidence_threshold=self.config.confidence_threshold,
+                confidence_threshold=wf_skill.confidence_threshold or self.config.confidence_threshold,
                 max_normalized_entropy=self.config.max_normalized_entropy,
-                min_ood_cosine=self.config.min_ood_cosine,
+                min_ood_cosine=wf_skill.min_ood_cosine or self.config.min_ood_cosine,
             )
             shadow_sid = wf_skill.skill_id
             shadow_out = s_pred.output
             shadow_agreed = s_pred.output.strip().lower() == f_out.strip().lower()
             self.store.record_shadow_observation(
                 skill_id=shadow_sid,
-                agreed=shadow_agreed if s_pred.in_distribution else True,
+                agreed=shadow_agreed,
                 specialist_ms=s_pred.latency_ms,
                 frontier_ms=f_ms,
+                confident=s_pred.in_distribution,
             )
 
         if drift_triggered:
             served_by = "drift_fallback"
             reason = drift_reason
+        elif bypass_reason:
+            served_by = "escalated_to_frontier"
+            reason = bypass_reason
         elif escalated:
             served_by = "escalated_to_frontier"
             reason = schema_escalation_reason or (esc_decision.reason if esc_decision else "Escalated to Frontier")
@@ -324,7 +522,7 @@ class HotpathEngine:
                 workflow_id=wf_id,
                 system_prompt=system_prompt,
                 user_input=user_input,
-                frontier_model=req.model,
+                frontier_model=model,
                 frontier_output=f_out,
                 served_by=served_by,
                 routed_skill_id=esc_decision.skill_id if esc_decision else (wf_skill.skill_id if drift_triggered and wf_skill else None),
@@ -337,11 +535,13 @@ class HotpathEngine:
                 shadow_skill_id=shadow_sid,
                 shadow_output=shadow_out,
                 shadow_agreed=shadow_agreed,
+                prompt_hash=route_ctx["prompt_hash"],
+                is_holdout=bool(wf_skill is not None),
             )
         )
         return self._format_openai_response(
             content=f_out,
-            model=req.model,
+            model=model,
             prompt_tokens=p_tok,
             completion_tokens=c_tok,
             hotpath_meta={
@@ -356,23 +556,113 @@ class HotpathEngine:
             },
         )
 
-    def handle_anthropic_message(self, req: AnthropicMessageRequest) -> Dict[str, Any]:
-        """Anthropic `/v1/messages` compatibility adapter."""
-        msgs: List[ChatMessage] = []
-        if req.system:
-            msgs.append(ChatMessage(role="system", content=req.system))
-        msgs.extend(req.messages)
-        oai_res = self.handle_chat_completion(
-            ChatCompletionRequest(
-                model=req.model,
-                messages=msgs,
-                temperature=req.temperature,
-                max_tokens=req.max_tokens,
-                hotpath_workflow=req.hotpath_workflow,
-                hotpath_mock_frontier_output=req.hotpath_mock_frontier_output,
-                hotpath_mock_frontier_ms=req.hotpath_mock_frontier_ms,
-            )
+    async def handle_chat_completion_async(
+        self,
+        req: ChatCompletionRequest,
+        caller_auth: str = "",
+        header_workflow: str = "",
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> Dict[str, Any]:
+        sys_parts: List[str] = []
+        usr_parts: List[str] = []
+        has_media_or_tools = bool(req.tools or req.tool_choice)
+        for m in req.messages:
+            if m.tool_calls:
+                has_media_or_tools = True
+            txt, media = _extract_text_and_check_multimodal(m.content)
+            if media:
+                has_media_or_tools = True
+            if m.role == "system" and txt:
+                sys_parts.append(txt)
+            elif m.role == "user" and txt:
+                usr_parts.append(txt)
+        system_prompt = "\n".join(sys_parts).strip()
+        user_input = "\n".join(usr_parts).strip()
+        if not user_input and not has_media_or_tools:
+            raise ValueError("Request must include at least one user message")
+
+        wf_hint = (req.hotpath_workflow or header_workflow or "").strip()
+        route_ctx = await anyio.to_thread.run_sync(
+            self._evaluate_local_routing,
+            req.model,
+            system_prompt,
+            user_input or "(multimodal/tool payload)",
+            wf_hint,
+            req.response_format,
+            req.hotpath_required_fields,
+            has_media_or_tools,
         )
+        if route_ctx["handled"]:
+            return route_ctx["response"]
+
+        f_out, f_ms, p_tok, c_tok = await self._call_frontier_openai_async(
+            req, system_prompt, user_input, caller_auth=caller_auth, http_client=http_client
+        )
+        return await anyio.to_thread.run_sync(
+            self._record_frontier_result,
+            req.model,
+            system_prompt,
+            user_input or "(multimodal/tool payload)",
+            route_ctx,
+            f_out,
+            f_ms,
+            p_tok,
+            c_tok,
+        )
+
+    def handle_chat_completion(self, req: ChatCompletionRequest) -> Dict[str, Any]:
+        """Synchronous convenience wrapper (used by demo bootstrap & local scripts)."""
+        return anyio.run(self.handle_chat_completion_async, req)
+
+    async def handle_anthropic_message_async(
+        self,
+        req: AnthropicMessageRequest,
+        caller_api_key: str = "",
+        header_workflow: str = "",
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> Dict[str, Any]:
+        sys_txt, sys_media = _extract_text_and_check_multimodal(req.system)
+        usr_parts: List[str] = []
+        has_media_or_tools = bool(req.tools) or sys_media
+        for m in req.messages:
+            txt, media = _extract_text_and_check_multimodal(m.content)
+            if media:
+                has_media_or_tools = True
+            if m.role == "user" and txt:
+                usr_parts.append(txt)
+        user_input = "\n".join(usr_parts).strip()
+        if not user_input and not has_media_or_tools:
+            raise ValueError("Anthropic request must include at least one user message")
+
+        wf_hint = (req.hotpath_workflow or header_workflow or "").strip()
+        route_ctx = await anyio.to_thread.run_sync(
+            self._evaluate_local_routing,
+            req.model,
+            sys_txt.strip(),
+            user_input or "(multimodal/tool payload)",
+            wf_hint,
+            None,
+            None,
+            has_media_or_tools,
+        )
+        if route_ctx["handled"]:
+            oai_res = route_ctx["response"]
+        else:
+            f_out, f_ms, p_tok, c_tok = await self._call_frontier_anthropic_async(
+                req, sys_txt.strip(), user_input, caller_api_key=caller_api_key, http_client=http_client
+            )
+            oai_res = await anyio.to_thread.run_sync(
+                self._record_frontier_result,
+                req.model,
+                sys_txt.strip(),
+                user_input or "(multimodal/tool payload)",
+                route_ctx,
+                f_out,
+                f_ms,
+                p_tok,
+                c_tok,
+            )
+
         text = oai_res["choices"][0]["message"]["content"]
         return {
             "id": f"msg_hp_{uuid.uuid4().hex[:12]}",
@@ -391,41 +681,107 @@ class HotpathEngine:
     def compile_workflow(self, workflow_id: str, name: Optional[str] = None, schema: Optional[Dict] = None) -> Dict[str, Any]:
         detected = {d.workflow_id: d for d in self.detector.detect()}
         friendly = name or (detected[workflow_id].suggested_name if workflow_id in detected else f"Skill {workflow_id}")
-        compiled, rec, div_report = self.compiler.compile_workflow_from_store(workflow_id, name=friendly)
-        traces = self.store.get_traces(workflow_id=workflow_id, limit=200, frontier_only=True)
-        sys_prompt = traces[0].system_prompt if traces else friendly
-        rec.prompt_hash = hash_prompt(sys_prompt)
-        rec.schema_hash = hash_schema(schema)
-        self.store.upsert_skill(rec)
+        recent = self.store.get_traces(workflow_id=workflow_id, limit=10, frontier_only=True)
+        sys_prompt = recent[0].system_prompt if recent else friendly
+        p_hash = hash_prompt(sys_prompt)
+        s_hash = hash_schema(schema)
+
+        compiled, rec, div_report = self.compiler.compile_workflow_from_store(
+            workflow_id,
+            name=friendly,
+            prompt_hash=p_hash,
+            schema_hash=s_hash,
+        )
         self.store.resolve_drift_for_skill(rec.skill_id)
-        self.bouncer.register_skill(compiled, sys_prompt, [t.user_input for t in traces[:60]])
+        traces = self.store.get_traces(workflow_id=workflow_id, limit=60, frontier_only=True, holdout_only=False)
+        self.bouncer.register_skill(compiled, sys_prompt, [t.user_input for t in traces] or [friendly])
         return {"skill": rec.to_dict(), "diversity": div_report.to_dict()}
 
+    def rollback_skill(self, skill_id: str, target_version: Optional[int] = None) -> Dict[str, Any]:
+        """Instant 1-click cartridge rollback to a prior verified version."""
+        current = self.store.get_skill(skill_id)
+        if not current:
+            raise KeyError(f"Skill {skill_id} not found")
+        versions = self.store.list_skill_versions(skill_id)
+        if len(versions) < 2 and target_version is None:
+            raise ValueError(f"Skill {skill_id} only has 1 compiled version; nothing to roll back to.")
+
+        chosen = None
+        if target_version is not None:
+            for v in versions:
+                if v.version == target_version:
+                    chosen = v
+                    break
+        else:
+            for v in versions:
+                if v.version != current.version:
+                    chosen = v
+                    break
+        if chosen is None:
+            raise ValueError(f"Target version not found for skill {skill_id}")
+
+        p = Path(chosen.artifact_path)
+        if not p.exists():
+            raise ValueError(f"Artifact missing on disk: {chosen.artifact_path}")
+
+        loaded = CompiledSkill.load(p)
+        traces = self.store.get_traces(workflow_id=current.workflow_id, limit=50, frontier_only=True)
+        sys_prompt = traces[0].system_prompt if traces else current.name
+        self.bouncer.register_skill(loaded, sys_prompt, [t.user_input for t in traces] or [current.name], epochs=6)
+
+        current.version = chosen.version
+        current.artifact_path = chosen.artifact_path
+        current.artifact_size_kb = chosen.artifact_size_kb
+        current.prompt_hash = chosen.prompt_hash
+        current.schema_hash = chosen.schema_hash
+        current.val_accuracy = chosen.val_accuracy
+        current.labels = chosen.labels
+        current.status = "live"
+        current.updated_at = time.time()
+        self.store.upsert_skill(current, record_version=False)
+        self.store.resolve_drift_for_skill(skill_id)
+        return {"skill": current.to_dict(), "rolled_back_to_version": chosen.version}
+
     def run_shadow_test(self, skill_id: str, auto_promote: bool = False) -> Dict[str, Any]:
+        """Zero-leakage Shadow Evaluation strictly using reserved holdout / post-compile traces."""
         rec = self.store.get_skill(skill_id)
         if not rec or skill_id not in self.bouncer.skills:
             raise KeyError(f"Skill {skill_id} not found")
-        traces = self.store.get_traces(workflow_id=rec.workflow_id, limit=120, frontier_only=True)
-        if len(traces) < 10:
-            raise ValueError("Need at least 10 frontier traces for shadow test")
-        slice_traces = traces[: min(48, len(traces))]
+
+        holdout_traces = self.store.get_traces(
+            workflow_id=rec.workflow_id,
+            limit=200,
+            frontier_only=True,
+            holdout_only=True,
+        )
+        if len(holdout_traces) < 6:
+            raise ValueError(
+                f"Only {len(holdout_traces)} unseen holdout traces available for shadow evaluation (need >= 6)."
+            )
+        slice_traces = holdout_traces[: min(64, len(holdout_traces))]
         report = self.shadow.evaluate_batch(
             skill=self.bouncer.skills[skill_id],
             inputs=[t.user_input for t in slice_traces],
             frontier_outputs=[t.frontier_output for t in slice_traces],
             frontier_avg_ms=rec.avg_frontier_ms or 800.0,
             auto_promote=auto_promote,
+            confidence_threshold=rec.confidence_threshold,
+            min_ood_cosine=rec.min_ood_cosine,
         )
-        return report.to_dict()
+        rep_dict = report.to_dict()
+        self._last_shadow_reports[skill_id] = rep_dict
+        return rep_dict
 
     def bootstrap_live_demo(self) -> Dict[str, Any]:
-        """Populate 3 enterprise workflows, compile & shadow-test, and stream live traffic + OOD prompts."""
-        self.store.clear_all()
+        """Populate 3 enterprise workflows, compile & shadow-test on unseen holdouts, and stream live traffic + OOD."""
+        self.store.clear_all(artifacts_dir=self.config.artifacts_dir)
         self.bouncer = ContinualBouncer(self.config)
+        self._last_shadow_reports.clear()
 
         compiled_summary = []
         for idx, (wk_key, spec) in enumerate(WORKLOADS.items()):
             wf_id = compute_workflow_signature(spec.system_prompt, wk_key)
+            p_hash = hash_prompt(spec.system_prompt)
             train_x, train_y = generate_dataset(wk_key, n_per_class=28, seed=100 + idx, inject_duplicate_ratio=0.45)
             pricing = self.config.price_for(spec.frontier_model)
             f_cost = pricing.estimate_usd(spec.prompt_tokens_avg, spec.completion_tokens_avg)
@@ -448,12 +804,14 @@ class HotpathEngine:
                         actual_cost_usd=f_cost,
                         prompt_tokens=spec.prompt_tokens_avg,
                         completion_tokens=spec.completion_tokens_avg,
+                        prompt_hash=p_hash,
                     )
                 )
 
             res = self.compile_workflow(wf_id, name=spec.name)
             sid = res["skill"]["skill_id"]
 
+            # Strictly unseen eval templates for shadow verification
             val_x, val_y = generate_dataset(wk_key, n_per_class=8, seed=900 + idx, split="eval")
             shadow_rep = self.shadow.evaluate_batch(
                 skill=self.bouncer.skills[sid],
@@ -462,6 +820,7 @@ class HotpathEngine:
                 frontier_avg_ms=spec.frontier_avg_ms,
                 auto_promote=True,
             )
+            self._last_shadow_reports[sid] = shadow_rep.to_dict()
 
             if shadow_rep.eligible_for_promotion:
                 live_x, live_y = generate_dataset(wk_key, n_per_class=8, seed=1500 + idx, split="eval")
@@ -495,6 +854,42 @@ class HotpathEngine:
 
         return {"status": "bootstrapped", "skills": compiled_summary, "summary": self.store.summary_metrics()}
 
+    def prometheus_metrics_text(self) -> str:
+        s = self.store.summary_metrics()
+        skills = self.store.list_skills()
+        live_cnt = sum(1 for sk in skills if sk.status == "live")
+        stale_cnt = sum(1 for sk in skills if sk.status == "stale")
+        lines = [
+            "# HELP hotpath_requests_total Total proxy requests processed",
+            "# TYPE hotpath_requests_total counter",
+            f"hotpath_requests_total {int(s['total_requests'])}",
+            "# HELP hotpath_specialist_hits_total Requests served locally by isolated mini-brains",
+            "# TYPE hotpath_specialist_hits_total counter",
+            f"hotpath_specialist_hits_total {int(s['specialist_hits'])}",
+            "# HELP hotpath_safe_escalations_total Requests safely escalated to frontier (OOD/schema/drift/risk)",
+            "# TYPE hotpath_safe_escalations_total counter",
+            f"hotpath_safe_escalations_total {int(s['safe_escalations'])}",
+            "# HELP hotpath_savings_usd_total Cumulative USD saved vs frontier baseline",
+            "# TYPE hotpath_savings_usd_total counter",
+            f"hotpath_savings_usd_total {float(s['saved_usd']):.6f}",
+            "# HELP hotpath_live_savings_pct Post-compile live cost savings percentage",
+            "# TYPE hotpath_live_savings_pct gauge",
+            f"hotpath_live_savings_pct {float(s['live_savings_pct']):.2f}",
+            "# HELP hotpath_specialist_avg_latency_ms Average specialist latency in milliseconds",
+            "# TYPE hotpath_specialist_avg_latency_ms gauge",
+            f"hotpath_specialist_avg_latency_ms {float(s['specialist_avg_ms']):.3f}",
+            "# HELP hotpath_skills_live Number of live compiled cartridges",
+            "# TYPE hotpath_skills_live gauge",
+            f"hotpath_skills_live {live_cnt}",
+            "# HELP hotpath_skills_stale Number of drift-invalidated stale cartridges",
+            "# TYPE hotpath_skills_stale gauge",
+            f"hotpath_skills_stale {stale_cnt}",
+            "# HELP hotpath_open_drift_alerts Unresolved prompt/schema drift alerts",
+            "# TYPE hotpath_open_drift_alerts gauge",
+            f"hotpath_open_drift_alerts {int(s['open_drift_alerts'])}",
+        ]
+        return "\n".join(lines) + "\n"
+
     @staticmethod
     def _format_openai_response(
         content: str,
@@ -522,6 +917,19 @@ class HotpathEngine:
             },
             "hotpath": hotpath_meta,
         }
+
+
+def _hotpath_headers(meta: Dict[str, Any]) -> Dict[str, str]:
+    headers = {
+        "X-Hotpath-Served-By": str(meta.get("served_by", "frontier")),
+        "X-Hotpath-Latency-Ms": str(meta.get("latency_ms", 0.0)),
+        "X-Hotpath-Saved-Usd": str(meta.get("saved_usd", 0.0)),
+    }
+    if meta.get("confidence") is not None:
+        headers["X-Hotpath-Confidence"] = str(meta["confidence"])
+    if meta.get("drift_detected"):
+        headers["X-Hotpath-Drift-Detected"] = "true"
+    return headers
 
 
 async def _sse_stream(oai_payload: Dict[str, Any]) -> AsyncIterator[bytes]:
@@ -556,6 +964,29 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
     engine = HotpathEngine(config=config)
     web_dir = Path(__file__).parent / "web"
 
+    @asynccontextmanager
+    async def lifespan(app: Starlette):
+        app.state.http_client = httpx.AsyncClient(timeout=30.0)
+        try:
+            yield
+        finally:
+            await app.state.http_client.aclose()
+
+    def _require_admin(request: Request) -> Optional[JSONResponse]:
+        token = engine.config.admin_token
+        if not token:
+            return None
+        auth = request.headers.get("authorization", "")
+        if auth == f"Bearer {token}" or request.headers.get("x-hotpath-admin", "") == token:
+            return None
+        return JSONResponse({"detail": "Unauthorized: valid HOTPATH_ADMIN_TOKEN required"}, status_code=401)
+
+    async def _read_json_bounded(request: Request) -> Any:
+        raw = await request.body()
+        if len(raw) > engine.config.max_request_bytes:
+            raise ValueError(f"Request body exceeds {engine.config.max_request_bytes} bytes")
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
     async def root(_request: Request):
         index = web_dir / "index.html"
         if index.exists():
@@ -563,105 +994,222 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.3.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.4.0"})
+
+    async def metrics(_request: Request):
+        text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4; charset=utf-8")
 
     async def chat_completions(request: Request):
         try:
-            body = await request.json()
+            body = await _read_json_bounded(request)
             req = ChatCompletionRequest.model_validate(body)
-            res = engine.handle_chat_completion(req)
+            res = await engine.handle_chat_completion_async(
+                req,
+                caller_auth=request.headers.get("authorization", ""),
+                header_workflow=request.headers.get("x-hotpath-workflow", ""),
+                http_client=getattr(request.app.state, "http_client", None),
+            )
+            headers = _hotpath_headers(res.get("hotpath", {}))
             if req.stream:
-                return StreamingResponse(_sse_stream(res), media_type="text/event-stream")
-            return JSONResponse(res)
-        except (ValidationError, ValueError) as exc:
+                return StreamingResponse(_sse_stream(res), media_type="text/event-stream", headers=headers)
+            return JSONResponse(res, headers=headers)
+        except UpstreamHTTPError as exc:
+            return JSONResponse(exc.body, status_code=exc.status_code)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     async def anthropic_messages(request: Request):
         try:
-            body = await request.json()
+            body = await _read_json_bounded(request)
             req = AnthropicMessageRequest.model_validate(body)
-            return JSONResponse(engine.handle_anthropic_message(req))
-        except (ValidationError, ValueError) as exc:
+            res = await engine.handle_anthropic_message_async(
+                req,
+                caller_api_key=request.headers.get("x-api-key", ""),
+                header_workflow=request.headers.get("x-hotpath-workflow", ""),
+                http_client=getattr(request.app.state, "http_client", None),
+            )
+            return JSONResponse(res, headers=_hotpath_headers(res.get("hotpath", {})))
+        except UpstreamHTTPError as exc:
+            return JSONResponse(exc.body, status_code=exc.status_code)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
-    async def dashboard(_request: Request):
-        return JSONResponse(
-            {
+    async def dashboard(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+
+        def _build():
+            skills = engine.store.list_skills()
+            return {
+                "version": "0.4.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
-                "skills": [s.to_dict() for s in engine.store.list_skills()],
+                "skills": [
+                    {
+                        **s.to_dict(),
+                        "versions_count": len(engine.store.list_skill_versions(s.skill_id)),
+                        "has_shadow_report": s.skill_id in engine._last_shadow_reports,
+                    }
+                    for s in skills
+                ],
                 "drift_events": [e.to_dict() for e in engine.store.list_drift_events(limit=10)],
                 "recent_traces": [t.to_dict() for t in engine.store.get_traces(limit=30)],
             }
-        )
+
+        return JSONResponse(await anyio.to_thread.run_sync(_build))
 
     async def compile_wf(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         wf_id = request.path_params["workflow_id"]
         name = None
+        schema = None
         try:
             raw = await request.body()
             if raw:
                 req = CompileRequest.model_validate_json(raw)
                 name = req.name
-            return JSONResponse(engine.compile_workflow(wf_id, name=name))
+                schema = req.response_format
+            res = await anyio.to_thread.run_sync(engine.compile_workflow, wf_id, name, schema)
+            return JSONResponse(res)
         except (ValidationError, ValueError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     async def shadow_eval(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         sid = request.path_params["skill_id"]
         auto_promote = request.query_params.get("auto_promote", "false").lower() == "true"
         try:
-            return JSONResponse(engine.run_shadow_test(sid, auto_promote=auto_promote))
+            rep = await anyio.to_thread.run_sync(engine.run_shadow_test, sid, auto_promote)
+            return JSONResponse(rep)
+        except KeyError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    async def get_shadow_report(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        sid = request.path_params["skill_id"]
+        if sid in engine._last_shadow_reports:
+            return JSONResponse(engine._last_shadow_reports[sid])
+        try:
+            rep = await anyio.to_thread.run_sync(engine.run_shadow_test, sid, False)
+            return JSONResponse(rep)
         except KeyError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     async def set_status(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         sid = request.path_params["skill_id"]
         try:
-            req = StatusUpdateRequest.model_validate(await request.json())
-        except ValidationError as exc:
+            req = StatusUpdateRequest.model_validate(await _read_json_bounded(request))
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
-        ok = engine.store.update_skill_status(sid, req.status)
+        ok = await anyio.to_thread.run_sync(engine.store.update_skill_status, sid, req.status)
         if not ok:
             return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
         return JSONResponse({"skill_id": sid, "status": req.status})
 
+    async def update_guardrails(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        sid = request.path_params["skill_id"]
+        try:
+            req = GuardrailUpdateRequest.model_validate(await _read_json_bounded(request))
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        updated = await anyio.to_thread.run_sync(
+            engine.store.update_skill_guardrails,
+            sid,
+            req.confidence_threshold,
+            req.min_ood_cosine,
+            req.always_escalate_labels,
+        )
+        if not updated:
+            return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
+        return JSONResponse(updated.to_dict())
+
+    async def list_versions(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        sid = request.path_params["skill_id"]
+        vers = await anyio.to_thread.run_sync(engine.store.list_skill_versions, sid)
+        return JSONResponse({"skill_id": sid, "versions": [v.to_dict() for v in vers]})
+
+    async def rollback_version(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        sid = request.path_params["skill_id"]
+        target_v = None
+        try:
+            raw = await request.body()
+            if raw:
+                req = RollbackRequest.model_validate_json(raw)
+                target_v = req.version
+            res = await anyio.to_thread.run_sync(engine.rollback_skill, sid, target_v)
+            return JSONResponse(res)
+        except KeyError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        except (ValidationError, ValueError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
     async def playground(request: Request):
         try:
-            req = PlaygroundRequest.model_validate(await request.json())
-        except ValidationError as exc:
+            req = PlaygroundRequest.model_validate(await _read_json_bounded(request))
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
-        all_skills = engine.store.list_skills()
-        allowed = {s.skill_id for s in all_skills if s.status in ("live", "shadow")}
-        decision = engine.bouncer.route(
-            system_prompt=req.system_prompt,
-            user_input=req.user_input,
-            workflow_id=req.workflow_id,
-            allowed_skill_ids=allowed if allowed else None,
-        )
-        out = decision.to_dict()
-        if req.json_mode and decision.action == "serve_specialist" and decision.output:
-            ext = engine.assembler.assemble(
-                queue_label=decision.output,
-                confidence=decision.specialist_confidence,
-                user_input=req.user_input,
-                required_fields=req.required_fields,
-            )
-            out["structured_json"] = ext.payload
-            if not ext.valid:
-                out["action"] = "escalate_to_frontier"
-                out["reason"] = ext.reason
-            else:
-                out["output"] = ext.json_text
-        return JSONResponse(out)
 
-    async def simulate_drift(_request: Request):
-        """Demo helper: simulate a developer editing the Freight system prompt to prove auto-invalidation."""
+        def _run():
+            all_skills = {s.skill_id: s for s in engine.store.list_skills()}
+            allowed = {sid for sid, s in all_skills.items() if s.status in ("live", "shadow")}
+            decision = engine.bouncer.route(
+                system_prompt=req.system_prompt,
+                user_input=req.user_input,
+                workflow_id=req.workflow_id,
+                allowed_skill_ids=allowed,
+                skill_thresholds=engine._skill_threshold_map(all_skills),
+            )
+            out = decision.to_dict()
+            if req.json_mode and decision.action == "serve_specialist" and decision.output:
+                ext = engine.assembler.assemble(
+                    queue_label=decision.output,
+                    confidence=decision.specialist_confidence,
+                    user_input=req.user_input,
+                    required_fields=req.required_fields,
+                )
+                out["structured_json"] = ext.payload
+                if not ext.valid:
+                    out["action"] = "escalate_to_frontier"
+                    out["reason"] = ext.reason
+                else:
+                    out["output"] = ext.json_text
+            return out
+
+        return JSONResponse(await anyio.to_thread.run_sync(_run))
+
+    async def simulate_drift(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        if not engine.config.allow_demo_endpoints:
+            return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
         frt = WORKLOADS["freight_router"]
         edited_prompt = frt.system_prompt + " Also classify customs brokerage holds as CUSTOMS_HOLD."
-        res = engine.handle_chat_completion(
+        res = await engine.handle_chat_completion_async(
             ChatCompletionRequest(
                 model=frt.frontier_model,
                 messages=[
@@ -674,12 +1222,28 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         )
         return JSONResponse(res)
 
-    async def demo_bootstrap(_request: Request):
-        return JSONResponse(engine.bootstrap_live_demo())
+    async def demo_bootstrap(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        if not engine.config.allow_demo_endpoints:
+            return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+        res = await anyio.to_thread.run_sync(engine.bootstrap_live_demo)
+        return JSONResponse(res)
 
-    async def demo_reset(_request: Request):
-        engine.store.clear_all()
-        engine.bouncer = ContinualBouncer(engine.config)
+    async def demo_reset(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        if not engine.config.allow_demo_endpoints:
+            return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+
+        def _reset():
+            engine.store.clear_all(artifacts_dir=engine.config.artifacts_dir)
+            engine.bouncer = ContinualBouncer(engine.config)
+            engine._last_shadow_reports.clear()
+
+        await anyio.to_thread.run_sync(_reset)
         return JSONResponse({"status": "reset"})
 
     async def audit_sample(request: Request):
@@ -693,16 +1257,14 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
 
     async def audit_run(request: Request):
         try:
-            req = BrowserAuditRequest.model_validate(await request.json())
-        except ValidationError as exc:
+            body = await _read_json_bounded(request)
+            req = BrowserAuditRequest.model_validate(body)
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
-        if len(req.content.encode("utf-8")) > 4_000_000:
-            return JSONResponse({"detail": "Payload exceeds 4 MB browser limit"}, status_code=413)
-
-        inputs: List[str] = []
-        outputs: List[str] = []
-        try:
+        def _execute_audit():
+            inputs: List[str] = []
+            outputs: List[str] = []
             if req.format == "csv":
                 reader = csv.DictReader(io.StringIO(req.content))
                 for row in reader:
@@ -722,22 +1284,18 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                     if inp and out:
                         inputs.append(inp)
                         outputs.append(out)
-        except Exception as exc:
-            return JSONResponse({"detail": f"Could not parse {req.format.upper()}: {exc}"}, status_code=400)
 
-        inputs = inputs[:4000]
-        outputs = outputs[:4000]
-        if len(inputs) < 20:
-            return JSONResponse(
-                {"detail": f"Need at least 20 valid (input, output) rows to run a Shadow Audit (found {len(inputs)})."},
-                status_code=400,
-            )
+            inputs = inputs[:4000]
+            outputs = outputs[:4000]
+            if len(inputs) < 20:
+                raise ValueError(
+                    f"Need at least 20 valid (input, output) rows to run a Shadow Audit (found {len(inputs)})."
+                )
 
-        split = int(len(inputs) * 0.75)
-        tr_x, tr_y = inputs[:split], outputs[:split]
-        ev_x, ev_y = inputs[split:], outputs[split:]
+            split = int(len(inputs) * 0.75)
+            tr_x, tr_y = inputs[:split], outputs[:split]
+            ev_x, ev_y = inputs[split:], outputs[split:]
 
-        try:
             with tempfile.TemporaryDirectory() as td:
                 audit_cfg = HotpathConfig(data_dir=Path(td), confidence_threshold=0.78, min_ood_cosine=0.20)
                 comp = SkillCompiler(audit_cfg)
@@ -765,35 +1323,42 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                     hotpath_monthly_usd=hotpath_monthly,
                     frontier_ms=req.frontier_ms,
                 )
-                return JSONResponse(
-                    {
-                        "workflow_name": req.name,
-                        "rows_parsed": len(inputs),
-                        "diversity": div.to_dict(),
-                        "shadow": rep.to_dict(),
-                        "cartridge_size_kb": rec.artifact_size_kb,
-                        "labels_count": len(rec.labels),
-                        "offload_rate_pct": round(offload_rate * 100.0, 2),
-                        "frontier_monthly_usd": round(frontier_monthly, 2),
-                        "hotpath_monthly_usd": round(hotpath_monthly, 2),
-                        "monthly_savings_usd": round(savings_monthly, 2),
-                        "annual_savings_usd": round(savings_monthly * 12.0, 2),
-                        "savings_pct": round((savings_monthly / max(frontier_monthly, 1e-6)) * 100.0, 2),
-                        "html_report": html_report,
-                    }
-                )
-        except ValueError as exc:
+                return {
+                    "workflow_name": req.name,
+                    "rows_parsed": len(inputs),
+                    "diversity": div.to_dict(),
+                    "shadow": rep.to_dict(),
+                    "cartridge_size_kb": rec.artifact_size_kb,
+                    "labels_count": len(rec.labels),
+                    "offload_rate_pct": round(offload_rate * 100.0, 2),
+                    "frontier_monthly_usd": round(frontier_monthly, 2),
+                    "hotpath_monthly_usd": round(hotpath_monthly, 2),
+                    "monthly_savings_usd": round(savings_monthly, 2),
+                    "annual_savings_usd": round(savings_monthly * 12.0, 2),
+                    "savings_pct": round((savings_monthly / max(frontier_monthly, 1e-6)) * 100.0, 2),
+                    "html_report": html_report,
+                }
+
+        try:
+            result = await anyio.to_thread.run_sync(_execute_audit)
+            return JSONResponse(result)
+        except Exception as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
     routes: List[Any] = [
         Route("/", root, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
+        Route("/metrics", metrics, methods=["GET"]),
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/messages", anthropic_messages, methods=["POST"]),
         Route("/api/dashboard", dashboard, methods=["GET"]),
         Route("/api/compile/{workflow_id}", compile_wf, methods=["POST"]),
         Route("/api/skills/{skill_id}/shadow", shadow_eval, methods=["POST"]),
+        Route("/api/skills/{skill_id}/report", get_shadow_report, methods=["GET"]),
         Route("/api/skills/{skill_id}/status", set_status, methods=["POST"]),
+        Route("/api/skills/{skill_id}/config", update_guardrails, methods=["POST"]),
+        Route("/api/skills/{skill_id}/versions", list_versions, methods=["GET"]),
+        Route("/api/skills/{skill_id}/rollback", rollback_version, methods=["POST"]),
         Route("/api/playground", playground, methods=["POST"]),
         Route("/api/audit/sample/{key}", audit_sample, methods=["GET"]),
         Route("/api/audit/run", audit_run, methods=["POST"]),
@@ -804,6 +1369,6 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
     if web_dir.exists():
         routes.append(Mount("/static", app=StaticFiles(directory=str(web_dir)), name="static"))
 
-    app = Starlette(routes=routes)
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.state.engine = engine
     return app

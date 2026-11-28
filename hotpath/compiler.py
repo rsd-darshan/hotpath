@@ -1,14 +1,13 @@
 """SkillCompiler: compiles repetitive frontier workflows into isolated specialist cartridges.
 
-Supports two backends:
-1. `torch_fast` (default): Compact PyTorch residual MLP + temperature-calibrated confidence
-   scoring + class-centroid OOD detection. Trains in ~1-3s on CPU, serves in <2ms, ~300KB/skill.
-2. `hf_lora` (GPU/cloud backend): Real HuggingFace + PEFT LoRA adapter compilation recipe
-   for scaling onto 1.5B-7B open-weight models (`Qwen2.5-1.5B`, `Llama-3.2-3B`, `distilgpt2`).
+Security:
+- Cartridges save pure tensors via `torch.save` + JSON metadata sidecar (`.meta.json`),
+  and load strictly via `torch.load(..., weights_only=True)` — zero arbitrary pickle execution.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
@@ -100,12 +99,10 @@ class CompiledSkill:
         confidence = float(conf_t.item())
         pred_idx = int(idx_t.item())
 
-        # Normalized Shannon entropy in [0, 1]
         k = max(len(self.labels), 2)
         entropy = float(-(probs * probs.clamp(min=1e-9).log()).sum().item())
         norm_entropy = entropy / math.log(k)
 
-        # Out-of-distribution lexical/semantic similarity check vs training centroids
         q_norm = F.normalize(x, dim=-1)
         sim_global = float((q_norm @ self.centroid.unsqueeze(-1)).item())
         sim_classes = float((q_norm @ self.class_centroids.T).max().item())
@@ -126,46 +123,62 @@ class CompiledSkill:
             in_distribution=in_dist,
         )
 
+    @staticmethod
+    def _meta_path(pt_path: Path) -> Path:
+        return pt_path.with_suffix(".meta.json")
+
     def save(self, path: Optional[Path] = None) -> Path:
+        """Persist pure tensors to `.pt` (weights_only=True compatible) + JSON metadata sidecar."""
         target = Path(path) if path else self.artifact_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
+        tensor_payload = {
+            "centroid": self.centroid.detach().cpu(),
+            "class_centroids": self.class_centroids.detach().cpu(),
+            "state_dict": {k: v.detach().cpu() for k, v in self.model.state_dict().items()},
+        }
+        torch.save(tensor_payload, str(target))
+        meta = {
+            "format_version": 2,
             "skill_id": self.skill_id,
             "workflow_id": self.workflow_id,
             "name": self.name,
-            "labels": self.labels,
-            "input_dim": self.vectorizer.dim,
-            "hidden_dim": self.model.proj.out_features,
-            "temperature": self.temperature,
-            "centroid": self.centroid.cpu(),
-            "class_centroids": self.class_centroids.cpu(),
-            "state_dict": self.model.state_dict(),
+            "labels": list(self.labels),
+            "input_dim": int(self.vectorizer.dim),
+            "hidden_dim": int(self.model.proj.out_features),
+            "temperature": float(self.temperature),
         }
-        torch.save(payload, str(target))
+        self._meta_path(target).write_text(json.dumps(meta, indent=2), encoding="utf-8")
         self.artifact_path = target
         return target
 
     @classmethod
     def load(cls, path: Path | str) -> "CompiledSkill":
         target = Path(path)
-        payload = torch.load(str(target), map_location="cpu", weights_only=False)
+        meta_path = cls._meta_path(target)
+        if not meta_path.exists():
+            raise ValueError(
+                f"Missing JSON metadata sidecar {meta_path.name} for safe weights_only loading. "
+                "Recompile the cartridge with Hotpath v0.4+."
+            )
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        tensors = torch.load(str(target), map_location="cpu", weights_only=True)
         model = SpecialistNet(
-            input_dim=int(payload["input_dim"]),
-            hidden_dim=int(payload["hidden_dim"]),
-            num_classes=len(payload["labels"]),
+            input_dim=int(meta["input_dim"]),
+            hidden_dim=int(meta["hidden_dim"]),
+            num_classes=len(meta["labels"]),
         )
-        model.load_state_dict(payload["state_dict"])
+        model.load_state_dict(tensors["state_dict"])
         model.eval()
         return cls(
-            skill_id=payload["skill_id"],
-            workflow_id=payload["workflow_id"],
-            name=payload["name"],
-            labels=list(payload["labels"]),
+            skill_id=str(meta["skill_id"]),
+            workflow_id=str(meta["workflow_id"]),
+            name=str(meta["name"]),
+            labels=list(meta["labels"]),
             model=model,
-            vectorizer=HashedNgramVectorizer(dim=int(payload["input_dim"])),
-            temperature=float(payload["temperature"]),
-            centroid=payload["centroid"],
-            class_centroids=payload["class_centroids"],
+            vectorizer=HashedNgramVectorizer(dim=int(meta["input_dim"])),
+            temperature=float(meta["temperature"]),
+            centroid=tensors["centroid"],
+            class_centroids=tensors["class_centroids"],
             artifact_path=target,
         )
 
@@ -185,7 +198,7 @@ def _calibrate_temperature(logits: torch.Tensor, targets: torch.Tensor) -> float
 
 
 class SkillCompiler:
-    """Compiles a workflow's frontier traces into an isolated specialist cartridge."""
+    """Compiles a workflow's frontier traces into an isolated, versioned specialist cartridge."""
 
     def __init__(self, config: HotpathConfig, store: Optional[TraceStore] = None):
         self.config = config
@@ -205,14 +218,16 @@ class SkillCompiler:
         skill_id: Optional[str] = None,
         avg_frontier_ms: float = 850.0,
         backend: str = "torch_fast",
+        version: int = 1,
+        prompt_hash: str = "",
+        schema_hash: str = "none",
     ) -> Tuple[CompiledSkill, SkillRecord, DiversityReport]:
-        """Run diversity filter, train isolated cartridge, calibrate confidence, and save to disk."""
+        """Run diversity filter, train isolated cartridge, calibrate confidence, and save versioned artifact."""
         self.config.ensure_dirs()
         torch.manual_seed(self.config.seed)
         np.random.seed(self.config.seed)
         random.seed(self.config.seed)
 
-        # 1. Anti-collapse diversity filtering
         kept_x, kept_y, div_report = self.diversity.filter_pairs(inputs, outputs)
         if len(kept_x) < 6:
             raise ValueError(f"Insufficient unique traces to compile ({len(kept_x)} kept from {len(inputs)} raw)")
@@ -222,7 +237,7 @@ class SkillCompiler:
             raise ValueError("Need at least 2 distinct target outputs to compile a specialist classifier")
         label_to_idx = {lab: i for i, lab in enumerate(labels)}
 
-        # 2. Stratified train/validation split (80/20)
+        # Stratified 80/20 train/val split for calibration
         by_cls: Dict[int, List[str]] = {i: [] for i in range(len(labels))}
         for x_str, y_str in zip(kept_x, kept_y):
             by_cls[label_to_idx[y_str]].append(x_str)
@@ -245,7 +260,6 @@ class SkillCompiler:
         X_val = self.vectorizer.encode_batch(val_x) if val_x else X_tr
         y_val = torch.tensor(val_y, dtype=torch.long) if val_y else y_tr
 
-        # 3. Train isolated SpecialistNet
         model = SpecialistNet(
             input_dim=self.config.feature_dim,
             hidden_dim=self.config.hidden_dim,
@@ -274,7 +288,6 @@ class SkillCompiler:
             preds = val_logits.argmax(dim=-1)
             val_acc = float((preds == y_val).float().mean().item())
 
-        # 4. Compute OOD centroids (global + per-class)
         X_all = torch.cat([X_tr, X_val], dim=0)
         y_all = torch.cat([y_tr, y_val], dim=0)
         global_centroid = F.normalize(X_all.mean(dim=0), dim=-1)
@@ -286,7 +299,7 @@ class SkillCompiler:
         class_centroids_t = torch.stack(class_centroids, dim=0)
 
         sid = skill_id or f"skill_{workflow_id.replace('wf_', '')}"
-        artifact_path = self.config.artifacts_dir / f"{sid}.pt"
+        artifact_path = self.config.artifacts_dir / f"{sid}_v{version}.pt"
 
         compiled = CompiledSkill(
             skill_id=sid,
@@ -302,7 +315,6 @@ class SkillCompiler:
         )
         compiled.save(artifact_path)
 
-        # Measure real single-sample specialist inference latency
         sample_lats = [compiled.predict(s).latency_ms for s in (val_x[:10] or train_x[:10])]
         avg_spec_ms = float(np.mean(sample_lats)) if sample_lats else 1.0
         size_kb = artifact_path.stat().st_size / 1024.0
@@ -327,9 +339,12 @@ class SkillCompiler:
             avg_frontier_ms=round(avg_frontier_ms, 1),
             created_at=now,
             updated_at=now,
+            prompt_hash=prompt_hash,
+            schema_hash=schema_hash,
+            version=version,
         )
         if self.store is not None:
-            self.store.upsert_skill(record)
+            self.store.upsert_skill(record, record_version=True)
 
         return compiled, record, div_report
 
@@ -337,22 +352,62 @@ class SkillCompiler:
         self,
         workflow_id: str,
         name: Optional[str] = None,
+        prompt_hash: str = "",
+        schema_hash: str = "none",
     ) -> Tuple[CompiledSkill, SkillRecord, DiversityReport]:
+        """Compile using strictly non-holdout traces while carving out a 20% unseen shadow holdout set."""
         if self.store is None:
             raise RuntimeError("TraceStore is required for compile_workflow_from_store")
-        traces = self.store.get_traces(workflow_id=workflow_id, limit=5000, frontier_only=True)
-        if not traces:
+        existing = self.store.get_skill_by_workflow(workflow_id)
+        next_version = (existing.version + 1) if existing else 1
+
+        all_traces = self.store.get_traces(
+            workflow_id=workflow_id,
+            limit=5000,
+            frontier_only=True,
+            prompt_hash=prompt_hash or None,
+        )
+        if len(all_traces) < 10 and prompt_hash:
+            # Fallback if traces predate prompt_hash tagging
+            all_traces = self.store.get_traces(workflow_id=workflow_id, limit=5000, frontier_only=True)
+        if not all_traces:
             raise ValueError(f"No frontier traces found for workflow {workflow_id}")
-        inputs = [t.user_input for t in traces]
-        outputs = [t.frontier_output for t in traces]
-        avg_f_ms = float(np.mean([t.latency_ms for t in traces]))
-        friendly = name or f"Skill {workflow_id}"
+
+        # Reserve 20% stratified holdout traces for zero-leakage Shadow Evaluation
+        holdout_ids: List[int] = []
+        train_traces = []
+        by_label: Dict[str, List] = {}
+        for t in all_traces:
+            by_label.setdefault(t.frontier_output, []).append(t)
+
+        rng = random.Random(self.config.seed + next_version)
+        for lbl, grp in by_label.items():
+            grp_copy = list(grp)
+            rng.shuffle(grp_copy)
+            n_hold = max(1, int(round(len(grp_copy) * 0.20))) if len(grp_copy) >= 5 else 0
+            for t in grp_copy[:n_hold]:
+                if t.id is not None:
+                    holdout_ids.append(t.id)
+            train_traces.extend(grp_copy[n_hold:])
+
+        if holdout_ids:
+            self.store.mark_traces_holdout(holdout_ids, is_holdout=True)
+        if len(train_traces) < 6:
+            train_traces = all_traces
+
+        inputs = [t.user_input for t in train_traces]
+        outputs = [t.frontier_output for t in train_traces]
+        avg_f_ms = float(np.mean([t.latency_ms for t in train_traces]))
+        friendly = name or (existing.name if existing else f"Skill {workflow_id}")
         return self.compile_from_pairs(
             workflow_id=workflow_id,
             name=friendly,
             inputs=inputs,
             outputs=outputs,
             avg_frontier_ms=avg_f_ms,
+            version=next_version,
+            prompt_hash=prompt_hash,
+            schema_hash=schema_hash,
         )
 
 

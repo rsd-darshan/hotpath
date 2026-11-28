@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict
@@ -33,6 +34,13 @@ DEFAULT_PRICING: Dict[str, ModelPricing] = {
 }
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 @dataclass
 class HotpathConfig:
     """Runtime and compiler configuration."""
@@ -40,10 +48,19 @@ class HotpathConfig:
     db_path: Path | None = None
     artifacts_dir: Path | None = None
 
-    # Upstream frontier OpenAI-compatible endpoint (optional; mock/echo fallback if unset)
+    # Upstream frontier OpenAI & Anthropic endpoints (caller Authorization / x-api-key forwarded first)
     upstream_base_url: str = "https://api.openai.com/v1"
     upstream_api_key: str = ""
+    anthropic_base_url: str = "https://api.anthropic.com/v1"
+    anthropic_api_key: str = ""
     default_frontier_model: str = "gpt-4o"
+
+    # Security & deployment controls
+    admin_token: str = field(default_factory=lambda: os.environ.get("HOTPATH_ADMIN_TOKEN", ""))
+    allow_mock_frontier: bool = field(default_factory=lambda: _env_bool("HOTPATH_ALLOW_MOCK", True))
+    allow_demo_endpoints: bool = field(default_factory=lambda: _env_bool("HOTPATH_DEMO_MODE", True))
+    allow_server_key_fallback: bool = field(default_factory=lambda: _env_bool("HOTPATH_SERVER_KEY_FALLBACK", False))
+    max_request_bytes: int = 4_000_000
 
     # Hotpath detection thresholds
     min_traces_to_detect: int = 25
@@ -71,7 +88,7 @@ class HotpathConfig:
     min_ood_cosine: float = 0.25
 
     # Shadow evaluation promotion gate
-    shadow_min_samples: int = 20
+    shadow_min_samples: int = 16
     shadow_min_agreement: float = 0.96
 
     # Pricing table

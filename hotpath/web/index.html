@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hotpath v0.3 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <title>Hotpath v0.4 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="logo-badge">HP</div>
         <div>
-          <h1>Hotpath <span class="ver-tag">v0.3</span></h1>
-          <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages)</div>
+          <h1>Hotpath <span class="ver-tag">v0.4</span></h1>
+          <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages) · Prometheus (/metrics)</div>
         </div>
       </div>
       <div class="actions">
@@ -31,16 +31,20 @@
       <div class="hero-copy">
         <h2>Stop paying GPT/Claude $500/hr to do repetitive chores.</h2>
         <p>
-          Hotpath sits quietly in front of your frontier LLM API. It compiles repetitive agent steps
-          into physically isolated sub-2ms mini-brains, validates structured JSON schemas, auto-invalidates
-          on prompt drift, and falls back to GPT/Claude automatically whenever a weird input appears.
+          Hotpath sits in front of your frontier LLM API. It detects repetitive high-spend steps, compiles each
+          into a physically isolated sub-2ms mini-brain (safe <code>weights_only=True</code> tensors), shadow-tests
+          strictly on unseen holdouts, pins high-risk labels to always escalate, and falls back to GPT/Claude automatically.
         </p>
       </div>
-      <div class="code-snippet">client = OpenAI(
-  base_url="http://localhost:8000/v1",
-  api_key="your-key"
-)
-# Also supports Anthropic /v1/messages &amp; stream=True</div>
+      <div class="snippet-wrap">
+        <div class="snippet-tabs">
+          <button class="snip-tab active" data-snip="openai">OpenAI Python</button>
+          <button class="snip-tab" data-snip="anthropic">Anthropic Python</button>
+          <button class="snip-tab" data-snip="curl">cURL</button>
+          <button id="btn-copy-snip" class="btn-sm" style="margin-left:auto;">Copy</button>
+        </div>
+        <div id="hero-code" class="code-snippet"></div>
+      </div>
     </section>
 
     <section id="sec-kpis" class="kpi-grid">
@@ -62,7 +66,7 @@
       <div class="kpi">
         <div class="label">Safe Escalations</div>
         <div id="kpi-esc" class="value val-purple">0</div>
-        <div class="hint">OOD, schema &amp; drift fallbacks</div>
+        <div class="hint">OOD, high-risk, schema &amp; drift</div>
       </div>
     </section>
 
@@ -89,7 +93,7 @@
       <div class="section-head">
         <div>
           <h3>Test the Smart Bouncer (Live Playground)</h3>
-          <div class="sub">Test routine classification, structured JSON extraction, or out-of-distribution safety escalation live.</div>
+          <div class="sub">Test routine classification, structured JSON extraction, high-risk pins, or OOD safety escalation live.</div>
         </div>
         <label class="toggle-wrap">
           <input type="checkbox" id="pg-json-mode" />
@@ -113,11 +117,23 @@
       </div>
     </section>
 
+    <section id="sec-hotpaths" class="section">
+      <div class="section-head">
+        <div>
+          <h3>Auto-Detected Hotpaths (High-Spend Repetitive Workflows)</h3>
+          <div class="sub">Hotpath watches live proxy traffic and ranks repetitive steps by projected monthly savings.</div>
+        </div>
+      </div>
+      <div id="hotpaths-list" class="hotpaths-list">
+        <div class="empty">No repetitive workflows detected yet. Load the live demo or send traffic to <code>/v1/chat/completions</code>.</div>
+      </div>
+    </section>
+
     <section id="sec-skills" class="section">
       <div class="section-head">
         <div>
-          <h3>Compiled Specialist Cartridges (Physically Isolated)</h3>
-          <div class="sub">Each repetitive chore gets its own isolated weights + prompt-hash drift guard.</div>
+          <h3>Compiled Specialist Cartridges (Isolated · Versioned · Guardrailed)</h3>
+          <div class="sub">Tune per-skill confidence thresholds, pin high-risk labels to always escalate, inspect confusion matrices, or 1-click rollback.</div>
         </div>
       </div>
       <div id="skills-grid" class="skills-grid">
@@ -129,7 +145,7 @@
       <div class="section-head">
         <div>
           <h3>Instant 48-Hour Shadow Audit Studio (Test Your Own Logs!)</h3>
-          <div class="sub">Upload or paste anonymized JSONL/CSV traces (<code>{"input": "...", "output": "..."}</code>) — compile, shadow-test, and download an executive HTML report in 3 seconds.</div>
+          <div class="sub">Drop anonymized JSONL/CSV traces — compile on 75%, verify on unseen 25% holdout, drag the <strong>Confidence Threshold Pareto Slider</strong>, and download an executive HTML report.</div>
         </div>
         <div class="actions">
           <button class="btn-sm" id="btn-load-sample-freight">Load Sample Freight JSONL</button>
@@ -150,14 +166,14 @@
             </select>
             <input type="number" id="audit-calls" value="500000" min="1000" step="50000" title="Monthly calls" />
           </div>
-          <textarea id="audit-content" style="min-height:130px;font-family:var(--mono);font-size:12px;" placeholder='{"input": "Where is my order #10293?", "output": "WISMO_TRACKING"}&#10;{"input": "Need a refund for broken mug", "output": "REFUND_REQUEST"}'></textarea>
+          <textarea id="audit-content" style="min-height:135px;font-family:var(--mono);font-size:12px;" placeholder='{"input": "Where is my order #10293?", "output": "WISMO_TRACKING"}&#10;{"input": "Need a refund for broken mug", "output": "REFUND_REQUEST"}'></textarea>
           <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;">
             <button id="btn-run-audit" class="btn-primary">Run Instant Shadow Audit</button>
             <button id="btn-download-audit" style="display:none;">Download Executive HTML Report</button>
           </div>
         </div>
         <div id="audit-result" class="verdict-box">
-          <div class="empty">Drop your own anonymized JSONL/CSV logs — or click <strong>Load Sample Freight JSONL</strong> — to see exact parity, offload rate, latency speedup, and projected dollar savings.</div>
+          <div class="empty">Drop your own anonymized JSONL/CSV logs — or click <strong>Load Sample Freight JSONL</strong> — to inspect the live Confidence Pareto Slider, Confusion Matrix, and projected dollar savings.</div>
         </div>
       </div>
     </section>
@@ -209,7 +225,7 @@
       <div class="section-head">
         <div>
           <h3>Recent Live Traffic &amp; Routing Decisions</h3>
-          <div class="sub">Click any row to open the Trace Inspector (full prompt, routing decision, confidence, and savings).</div>
+          <div class="sub">Shows actual predicted specialist &amp; frontier outputs. Click any row to open the Trace Inspector.</div>
         </div>
       </div>
       <div style="overflow-x:auto;">
@@ -218,7 +234,7 @@
             <tr>
               <th>Served By</th>
               <th>Input Preview</th>
-              <th>Output</th>
+              <th>Actual Output</th>
               <th>Confidence</th>
               <th>Latency</th>
             </tr>
@@ -253,12 +269,23 @@
 
   <!-- Trace Inspector Modal -->
   <div id="trace-modal" class="modal-backdrop" style="display:none;">
-    <div class="tour-card" style="max-width:640px;">
+    <div class="tour-card" style="max-width:660px;">
       <div class="tour-top">
         <span class="badge badge-frontier">Trace Inspector</span>
         <button id="trace-close" class="btn-sm">Close</button>
       </div>
       <div id="trace-detail"></div>
+    </div>
+  </div>
+
+  <!-- Shadow Report / Confusion Matrix / Disagreement Modal -->
+  <div id="report-modal" class="modal-backdrop" style="display:none;">
+    <div class="tour-card" style="max-width:780px;max-height:86vh;overflow-y:auto;">
+      <div class="tour-top">
+        <span class="badge badge-live">Holdout Shadow Verification Report</span>
+        <button id="report-close" class="btn-sm">Close</button>
+      </div>
+      <div id="report-detail"></div>
     </div>
   </div>
 

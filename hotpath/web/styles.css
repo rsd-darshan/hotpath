@@ -148,12 +148,101 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .code-snippet {
   background: #060a12;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 0 0 10px 10px;
   padding: 12px 16px;
   font-family: var(--mono);
   font-size: 12px;
   color: #a5f3fc;
   white-space: pre;
+  overflow-x: auto;
+}
+
+.snippet-wrap {
+  min-width: 340px;
+  flex: 1;
+  max-width: 470px;
+}
+
+.snippet-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #0a101d;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  padding: 6px 8px;
+}
+
+.snip-tab {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.snip-tab.active {
+  background: var(--cyan-soft);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.hotpaths-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 960px) { .hotpaths-list { grid-template-columns: 1fr; } }
+
+.hp-card {
+  background: #0b1120;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guardrail-box {
+  background: #080d18;
+  border: 1px solid #1e2a42;
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.guardrail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.cm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 11px;
+  margin-top: 6px;
+}
+.cm-table th, .cm-table td {
+  padding: 5px 6px;
+  border: 1px solid #1e2a42;
+  text-align: center;
+}
+.cm-diag { background: rgba(34, 197, 94, 0.18); color: #86efac; font-weight: 700; }
+.cm-err { background: rgba(239, 68, 68, 0.22); color: #fca5a5; font-weight: 700; }
+
+.pareto-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #0b1120;
+  border: 1px solid #263652;
+  border-radius: 8px;
 }
 
 .kpi-grid {

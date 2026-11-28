@@ -1,27 +1,29 @@
 let _lastTraces = [];
+let _lastAuditData = null;
 let _lastAuditHtml = "";
 let _lastAuditName = "hotpath_shadow_audit.html";
 let _tourIdx = 0;
+let _activeSnip = "openai";
 
 const TOUR_STEPS = [
   {
     target: "sec-hero",
     title: "1. What Hotpath Does (In Plain English)",
     body: "Think of GPT-4o or Claude like a $500/hr master chef. Companies waste 75-85% of their AI bill asking that master chef to repeat boring sorting and routing chores 50,000 times a day. Hotpath plugs in with 1 line (base_url) and automatically compiles repetitive steps into tiny 1ms specialist mini-brains.",
-    tip: "Zero SDK rewrite: works with OpenAI (/v1/chat/completions + SSE) AND Anthropic (/v1/messages).",
+    tip: "Zero SDK rewrite: works with OpenAI (/v1/chat/completions + SSE), Anthropic (/v1/messages), and exports Prometheus /metrics.",
     actionLabel: "Load 3 Live Workloads",
     actionFn: () => document.getElementById("btn-demo").click(),
   },
   {
     target: "sec-kpis",
     title: "2. Live Cost Savings & Speedup",
-    body: "Once Hotpath verifies a specialist cartridge in shadow mode (>=96% parity), live routine traffic shifts automatically from ~800ms Frontier calls down to <2ms CPU mini-brains — cutting spend 70-85% while logging every decision.",
+    body: "Once Hotpath verifies a specialist cartridge on unseen holdout traces (>=96% confident parity), live routine traffic shifts automatically from ~800ms Frontier calls down to <2ms CPU mini-brains — cutting spend 70-85% while logging real outputs.",
     tip: "Look at Live Post-Compile Savings & Safe Escalations right above.",
   },
   {
     target: "sec-playground",
     title: "3. Try the Smart Bouncer (Routine vs. Weird Edge Cases)",
-    body: "Routine requests hit an isolated mini-brain in ~2ms (even returning validated JSON!). Whenever a weird or out-of-distribution input shows up, Hotpath's Smart Bouncer refuses to guess and hands it straight back to GPT/Claude.",
+    body: "Routine requests hit an isolated mini-brain in ~2ms (even returning validated JSON!). Whenever a weird input or pinned high-risk label shows up, Hotpath's Smart Bouncer refuses to guess and hands it straight back to GPT/Claude.",
     tip: "Try clicking 'Freight: Detention claim' (JSON mode) then 'Tricky OOD: Maritime law'!",
     actionLabel: "Test OOD Escalation Now",
     actionFn: () => {
@@ -33,9 +35,9 @@ const TOUR_STEPS = [
   },
   {
     target: "sec-skills",
-    title: "4. Automatic Prompt Drift Protection",
-    body: "What happens if an engineer edits a system prompt or JSON schema on Friday? Hotpath hashes every prompt/schema, instantly marks the old cartridge STALE, routes traffic safely back to GPT/Claude, and lets you recompile in 1 click.",
-    tip: "Click 'Simulate Prompt Drift' in the top bar anytime to watch the guard fire live.",
+    title: "4. Per-Skill Guardrails, Drift Protection & 1-Click Rollback",
+    body: "Each cartridge has its own confidence slider, optional 'Always-Escalate' high-risk label pin, Confusion Matrix inspector, prompt-hash drift auto-invalidation, and instant version rollback (v2 -> v1).",
+    tip: "Click 'Simulate Prompt Drift' in the top bar anytime to watch the guard invalidate a stale cartridge live.",
     actionLabel: "Trigger Drift Guard Live",
     actionFn: () => {
       closeTour();
@@ -44,9 +46,9 @@ const TOUR_STEPS = [
   },
   {
     target: "sec-audit",
-    title: "5. Run a 48-Hour Shadow Audit in 3 Seconds",
-    body: "Want proof on YOUR own data? Drop an anonymized JSONL or CSV file of (input, output) examples right into the Shadow Audit Studio — or load a sample Freight/Voice dataset — and download a standalone executive HTML report.",
-    tip: "Zero production risk: runs strictly offline without touching live users.",
+    title: "5. Test Your Own Logs + Live Pareto Threshold Slider",
+    body: "Want proof on YOUR own data? Drop an anonymized JSONL/CSV file right into the Shadow Audit Studio, drag the Confidence Pareto Slider (0.50 -> 0.98) to see Offload % vs. Accuracy vs. Monthly $ Saved in real time, and download a standalone executive HTML report.",
+    tip: "Runs strictly offline on a 75/25 holdout split without touching live users.",
     actionLabel: "Load Sample Freight Audit",
     actionFn: async () => {
       closeTour();
@@ -59,7 +61,7 @@ const TOUR_STEPS = [
     target: "sec-roi",
     title: "6. Estimate Your Annual Dollar Savings",
     body: "Drag the sliders in the ROI Calculator to match your monthly agent call volume and current frontier model. Every number includes fallback traffic so the math stays conservative and real.",
-    tip: "You can reopen this guide anytime by clicking 'Interactive Tour' in the top bar.",
+    tip: "Reopen this guide anytime by clicking 'Interactive Tour' in the top bar.",
   },
 ];
 
@@ -68,7 +70,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.style.display = "block";
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { el.style.display = "none"; }, 3600);
+  window._toastTimer = setTimeout(() => { el.style.display = "none"; }, 3800);
 }
 
 function escapeHtml(s) {
@@ -76,7 +78,42 @@ function escapeHtml(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getHeroSnippet(kind) {
+  const base = window.location.origin;
+  if (kind === "anthropic") {
+    return `import anthropic
+
+client = anthropic.Anthropic(
+  base_url="${base}",
+  api_key="your-anthropic-key"
+)
+# Drop-in /v1/messages with automatic mini-brain offload`;
+  }
+  if (kind === "curl") {
+    return `curl ${base}/v1/chat/completions \\
+  -H "Authorization: Bearer $OPENAI_API_KEY" \\
+  -H "X-Hotpath-Workflow: freight_router" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"gpt-4o","messages":[{"role":"user","content":"Signed POD attached for load #55123"}]}'`;
+  }
+  return `from openai import OpenAI
+
+client = OpenAI(
+  base_url="${base}/v1",
+  api_key="your-openai-key"
+)
+# Supports stream=True SSE, JSON mode & X-Hotpath-* headers`;
+}
+
+function renderHeroSnippet() {
+  document.getElementById("hero-code").textContent = getHeroSnippet(_activeSnip);
+  document.querySelectorAll(".snip-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.snip === _activeSnip);
+  });
 }
 
 function clearTourHighlights() {
@@ -118,18 +155,31 @@ function openTour(startIdx = 0) {
 function closeTour() {
   clearTourHighlights();
   document.getElementById("tour-backdrop").style.display = "none";
-  try { localStorage.setItem("hotpath_tour_seen_v3", "1"); } catch (_) {}
+  try { localStorage.setItem("hotpath_tour_seen_v4", "1"); } catch (_) {}
+}
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Request failed (${res.status})`);
+  }
+  return data;
 }
 
 async function fetchDashboard() {
-  const res = await fetch("/api/dashboard");
-  const data = await res.json();
-  _lastTraces = data.recent_traces || [];
-  renderDrift(data.drift_events || [], data.skills || []);
-  renderSummary(data.summary);
-  renderCharts(data.summary, data.skills || []);
-  renderSkills(data.skills || []);
-  renderTraces(_lastTraces);
+  try {
+    const data = await apiJson("/api/dashboard");
+    _lastTraces = data.recent_traces || [];
+    renderDrift(data.drift_events || [], data.skills || []);
+    renderSummary(data.summary);
+    renderCharts(data.summary, data.skills || []);
+    renderHotpaths(data.hotpaths || [], data.skills || []);
+    renderSkills(data.skills || []);
+    renderTraces(_lastTraces);
+  } catch (err) {
+    showToast(`Dashboard error: ${err.message}`);
+  }
 }
 
 function renderDrift(events, skills) {
@@ -149,7 +199,7 @@ function renderDrift(events, skills) {
       <code>${escapeHtml(sk ? sk.name : latest.skill_id)}</code> changed (<code>${escapeHtml(latest.reason)}</code>) —
       automatically invalidated to <strong>STALE</strong> and routed safely back to Frontier.
     </div>
-    ${wfId ? `<button class="btn-sm btn-primary" onclick="recompileWorkflow('${wfId}', '${escapeHtml(sk.name)}')">Recompile Cartridge</button>` : ""}
+    ${wfId ? `<button class="btn-sm btn-primary" data-action="recompile" data-wf="${escapeHtml(wfId)}" data-name="${escapeHtml(sk.name)}">Recompile Cartridge</button>` : ""}
   `;
 }
 
@@ -176,7 +226,6 @@ function renderSummary(s) {
 function renderCharts(s, skills) {
   const latEl = document.getElementById("chart-latency");
   const splitEl = document.getElementById("chart-split");
-
   if (!skills.length) {
     latEl.innerHTML = `<div class="empty">Load the demo to view latency bars.</div>`;
     splitEl.innerHTML = `<div class="empty">Load the demo to view live routing split.</div>`;
@@ -216,6 +265,43 @@ function renderCharts(s, skills) {
   `;
 }
 
+function renderHotpaths(hotpaths, skills) {
+  const el = document.getElementById("hotpaths-list");
+  if (!hotpaths.length) {
+    el.innerHTML = `<div class="empty">No repetitive workflows detected yet. Load the demo or send proxy traffic.</div>`;
+    return;
+  }
+  const compiledByWf = new Map(skills.map((s) => [s.workflow_id, s]));
+  el.innerHTML = hotpaths.map((h) => {
+    const sk = compiledByWf.get(h.workflow_id);
+    const statusBadge = sk
+      ? `<span class="badge badge-${sk.status === "live" ? "live" : sk.status === "stale" ? "stale" : "shadow"}">compiled (${escapeHtml(sk.status)})</span>`
+      : (h.compilable
+          ? `<span class="badge badge-frontier">ready to compile</span>`
+          : `<span class="badge badge-paused">collecting traces</span>`);
+    return `
+      <div class="hp-card">
+        <div class="skill-top">
+          <div>
+            <strong style="font-size:13.5px;">${escapeHtml(sk ? sk.name : h.suggested_name)}</strong>
+            <div class="mono" style="color:var(--muted);font-size:11px;">${escapeHtml(h.workflow_id)} · ${h.total_calls} calls · ${h.distinct_outputs} classes</div>
+          </div>
+          ${statusBadge}
+        </div>
+        <div style="font-size:12px;color:var(--muted);">
+          30-day projection: <strong style="color:#4ade80;">$${Math.round(h.projected_monthly_savings_usd || 0).toLocaleString()}/mo</strong>
+          · @ 500k/mo: <strong style="color:#38bdf8;">$${Math.round(((h.total_frontier_cost_usd || 0) / Math.max(h.total_calls || 1, 1)) * 500000 * 0.82).toLocaleString()}/mo</strong>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:auto;">
+          <button class="btn-sm ${!sk ? "btn-primary" : ""}" data-action="recompile" data-wf="${escapeHtml(h.workflow_id)}" data-name="${escapeHtml(sk ? sk.name : h.suggested_name)}">
+            ${sk ? "Compile New Version" : "Compile Cartridge"}
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
 function renderSkills(skills) {
   const grid = document.getElementById("skills-grid");
   if (!skills.length) {
@@ -229,27 +315,49 @@ function renderSkills(skills) {
       : "badge-paused";
     const speedup = sk.avg_specialist_ms > 0 ? Math.round(sk.avg_frontier_ms / sk.avg_specialist_ms) : 0;
     const toggleTarget = sk.status === "live" ? "paused" : "live";
-    const toggleLabel = sk.status === "live" ? "Pause Skill" : "Flip Live";
+    const toggleLabel = sk.status === "live" ? "Pause" : "Flip Live";
+    const confThr = sk.confidence_threshold != null ? sk.confidence_threshold : 0.80;
+    const pinned = (sk.always_escalate_labels || [])[0] || "";
+    const labelOpts = `<option value="">None (offload all confident labels)</option>` +
+      (sk.labels || []).map((l) => `<option value="${escapeHtml(l)}" ${l === pinned ? "selected" : ""}>Always escalate: ${escapeHtml(l)}</option>`).join("");
+
     return `
       <div class="skill-card">
         <div class="skill-top">
           <div>
-            <h4>${escapeHtml(sk.name)}</h4>
+            <h4>${escapeHtml(sk.name)} <span class="ver-tag">v${sk.version || 1}</span></h4>
             <div class="mono" style="color:var(--muted)">${escapeHtml(sk.skill_id)} · ${sk.artifact_size_kb} KB</div>
           </div>
           <span class="badge ${badgeCls}">${escapeHtml(sk.status)}</span>
         </div>
         <div class="stat-rows">
-          <div><span>Shadow Parity</span>${(sk.shadow_agreement * 100).toFixed(1)}% (${sk.shadow_samples})</div>
+          <div><span>Confident Parity</span>${(sk.shadow_agreement * 100).toFixed(1)}% (${sk.shadow_confident_samples || sk.shadow_samples})</div>
           <div><span>Speed</span>${sk.avg_specialist_ms.toFixed(2)}ms (${speedup}x)</div>
           <div><span>Diversity Filter</span>${sk.train_samples_kept}/${sk.train_samples_raw} kept</div>
           <div><span>Prompt Hash</span>${escapeHtml((sk.prompt_hash || "—").slice(0, 8))}</div>
         </div>
+        <div class="guardrail-box">
+          <div class="guardrail-row">
+            <span>Confidence Gate</span>
+            <strong class="mono" id="thr-val-${escapeHtml(sk.skill_id)}">${Math.round(confThr * 100)}%</strong>
+          </div>
+          <input type="range" min="0.55" max="0.98" step="0.01" value="${confThr}" data-action="skill-thr" data-sid="${escapeHtml(sk.skill_id)}" />
+          <div class="guardrail-row" style="margin-top:2px;">
+            <span>High-Risk Pin</span>
+          </div>
+          <select style="padding:5px 8px;font-size:11.5px;" data-action="skill-pin" data-sid="${escapeHtml(sk.skill_id)}">
+            ${labelOpts}
+          </select>
+        </div>
         <div class="skill-actions">
           ${sk.status === "stale"
-            ? `<button class="btn-sm btn-primary" onclick="recompileWorkflow('${sk.workflow_id}', '${escapeHtml(sk.name)}')">Recompile</button>`
-            : `<button class="btn-sm ${sk.status !== "live" ? "btn-primary" : ""}" onclick="setSkillStatus('${sk.skill_id}', '${toggleTarget}')">${toggleLabel}</button>`}
-          <button class="btn-sm" onclick="runShadow('${sk.skill_id}')">Shadow Test</button>
+            ? `<button class="btn-sm btn-primary" data-action="recompile" data-wf="${escapeHtml(sk.workflow_id)}" data-name="${escapeHtml(sk.name)}">Recompile</button>`
+            : `<button class="btn-sm ${sk.status !== "live" ? "btn-primary" : ""}" data-action="status" data-sid="${escapeHtml(sk.skill_id)}" data-status="${toggleTarget}">${toggleLabel}</button>`}
+          <button class="btn-sm" data-action="shadow" data-sid="${escapeHtml(sk.skill_id)}">Holdout Shadow</button>
+          <button class="btn-sm" data-action="report" data-sid="${escapeHtml(sk.skill_id)}">Confusion Matrix</button>
+          ${(sk.versions_count || 1) > 1
+            ? `<button class="btn-sm" data-action="rollback" data-sid="${escapeHtml(sk.skill_id)}">Rollback</button>`
+            : ""}
         </div>
       </div>
     `;
@@ -271,13 +379,13 @@ function renderTraces(traces) {
     } else if (t.served_by === "escalated_to_frontier") {
       badge = `<span class="badge badge-escalated">safe escalation</span>`;
     }
-    const out = t.frontier_output || (t.served_by.startsWith("skill:") ? "(specialist served)" : "—");
+    const out = t.specialist_output || t.frontier_output || "—";
     const conf = t.confidence != null ? `${(t.confidence * 100).toFixed(1)}%` : "—";
     return `
-      <tr onclick="inspectTrace(${idx})">
+      <tr data-action="inspect-trace" data-idx="${idx}">
         <td>${badge}</td>
         <td class="trunc" title="${escapeHtml(t.user_input)}">${escapeHtml(t.user_input)}</td>
-        <td class="mono trunc">${escapeHtml(out)}</td>
+        <td class="mono trunc" title="${escapeHtml(out)}">${escapeHtml(out)}</td>
         <td class="mono">${conf}</td>
         <td class="mono">${Number(t.latency_ms).toFixed(2)} ms</td>
       </tr>
@@ -289,6 +397,7 @@ function inspectTrace(idx) {
   const t = _lastTraces[idx];
   if (!t) return;
   const saved = Math.max(0, (t.frontier_cost_usd || 0) - (t.actual_cost_usd || 0));
+  const actualOut = t.specialist_output || t.frontier_output || "—";
   document.getElementById("trace-detail").innerHTML = `
     <div class="stat-rows" style="margin-bottom:10px;">
       <div><span>Served By</span>${escapeHtml(t.served_by)}</div>
@@ -300,37 +409,77 @@ function inspectTrace(idx) {
     <pre class="mono" style="white-space:pre-wrap;background:#080d18;padding:8px;border-radius:8px;margin-bottom:10px;color:#94a3b8;">${escapeHtml(t.system_prompt || "(none)")}</pre>
     <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">User Input</div>
     <pre class="mono" style="white-space:pre-wrap;background:#080d18;padding:8px;border-radius:8px;margin-bottom:10px;">${escapeHtml(t.user_input)}</pre>
-    <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Output</div>
-    <pre class="mono" style="white-space:pre-wrap;background:#080d18;padding:8px;border-radius:8px;color:#86efac;">${escapeHtml(t.frontier_output || "(Served directly by isolated mini-brain)")}</pre>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Actual Returned Output</div>
+    <pre class="mono" style="white-space:pre-wrap;background:#080d18;padding:8px;border-radius:8px;color:#86efac;">${escapeHtml(actualOut)}</pre>
   `;
   document.getElementById("trace-modal").style.display = "flex";
 }
 
-async function setSkillStatus(skillId, status) {
-  await fetch(`/api/skills/${skillId}/status`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status }),
-  });
-  showToast(`Skill ${skillId} set to ${status.toUpperCase()}`);
-  await fetchDashboard();
+function renderConfusionMatrixHtml(rep) {
+  const labels = rep.labels || [];
+  const cm = rep.confusion_matrix || [];
+  let cmHtml = "";
+  if (labels.length && cm.length) {
+    const header = `<tr><th>True \\ Pred</th>${labels.map((l) => `<th title="${escapeHtml(l)}">${escapeHtml(l.slice(0, 12))}</th>`).join("")}</tr>`;
+    const rows = cm.map((row, i) => {
+      const cells = row.map((val, j) => {
+        const cls = val > 0 ? (i === j ? "cm-diag" : "cm-err") : "";
+        return `<td class="${cls}">${val}</td>`;
+      }).join("");
+      return `<tr><th style="text-align:left;">${escapeHtml(labels[i])}</th>${cells}</tr>`;
+    }).join("");
+    cmHtml = `<div style="overflow-x:auto;"><table class="cm-table"><thead>${header}</thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  const perCls = (rep.per_class_metrics || []).map((m) => `
+    <tr>
+      <td class="mono">${escapeHtml(m.label)}</td>
+      <td class="mono">${m.support}</td>
+      <td class="mono">${(m.precision * 100).toFixed(1)}%</td>
+      <td class="mono">${(m.recall * 100).toFixed(1)}%</td>
+      <td class="mono">${(m.offload_rate * 100).toFixed(1)}%</td>
+    </tr>
+  `).join("");
+
+  const disList = (rep.disagreements || []).length
+    ? rep.disagreements.map((d) => `
+        <div style="background:#080d18;border:1px solid #2b2238;border-radius:8px;padding:8px 10px;margin-top:6px;font-size:12px;">
+          <div style="color:#e2e8f0;">${escapeHtml(d.input)}</div>
+          <div class="mono" style="margin-top:4px;color:var(--muted);">
+            Frontier: <strong style="color:#38bdf8;">${escapeHtml(d.frontier_output)}</strong> ·
+            Specialist: <strong style="color:#fca5a5;">${escapeHtml(d.specialist_output)}</strong> ·
+            Conf: ${(d.confidence * 100).toFixed(1)}% ·
+            ${d.escalated ? `<span style="color:#86efac;">Safely Escalated</span>` : `<span style="color:#f87171;">Confident Mismatch</span>`}
+          </div>
+        </div>
+      `).join("")
+    : `<div style="color:#86efac;font-size:12.5px;margin-top:6px;">Zero disagreements on holdout evaluation!</div>`;
+
+  return `
+    <div style="font-size:16px;font-weight:700;margin-bottom:6px;">${escapeHtml(rep.skill_name)}</div>
+    <div class="stat-rows" style="margin-bottom:10px;">
+      <div><span>Confident Parity</span>${(rep.agreement_on_confident * 100).toFixed(1)}% (${rep.confident_samples}/${rep.samples_evaluated})</div>
+      <div><span>Escalated to Frontier</span>${rep.escalated_samples} samples</div>
+      <div><span>CPU p50 / p95</span>${rep.specialist_p50_ms}ms / ${rep.specialist_p95_ms}ms</div>
+      <div><span>Gate Verdict</span>${rep.eligible_for_promotion ? "PASS" : "HELD"}</div>
+    </div>
+    <div style="font-size:12.5px;font-weight:700;margin-top:8px;">Confusion Matrix (Holdout)</div>
+    ${cmHtml}
+    ${perCls ? `<div style="font-size:12.5px;font-weight:700;margin-top:12px;">Per-Class Precision / Recall / Offload</div>
+      <table class="cm-table"><thead><tr><th>Label</th><th>Support</th><th>Precision</th><th>Recall</th><th>Offload</th></tr></thead><tbody>${perCls}</tbody></table>` : ""}
+    <div style="font-size:12.5px;font-weight:700;margin-top:12px;">Disagreement Inspector</div>
+    ${disList}
+  `;
 }
 
-async function recompileWorkflow(workflowId, name) {
-  await fetch(`/api/compile/${workflowId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  showToast(`Recompiled ${name} with updated prompt hash (now in SHADOW)`);
-  await fetchDashboard();
-}
-
-async function runShadow(skillId) {
-  const res = await fetch(`/api/skills/${skillId}/shadow?auto_promote=true`, { method: "POST" });
-  const rep = await res.json();
-  showToast(`Shadow test: ${(rep.agreement_on_confident * 100).toFixed(1)}% agreement (${rep.specialist_p50_ms}ms)`);
-  await fetchDashboard();
+async function openSkillReport(skillId) {
+  try {
+    const rep = await apiJson(`/api/skills/${skillId}/report`);
+    document.getElementById("report-detail").innerHTML = renderConfusionMatrixHtml(rep);
+    document.getElementById("report-modal").style.display = "flex";
+  } catch (err) {
+    showToast(`Report unavailable: ${err.message}`);
+  }
 }
 
 async function runPlayground() {
@@ -340,49 +489,88 @@ async function runPlayground() {
     showToast("Type or select a sample message first.");
     return;
   }
-  const res = await fetch("/api/playground", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_input: input, json_mode: jsonMode }),
-  });
-  const d = await res.json();
-  const box = document.getElementById("pg-verdict");
-  const isSpec = d.action === "serve_specialist";
-  const badge = isSpec
-    ? `<span class="badge badge-live">SERVED BY MINI-BRAIN (${d.latency_ms}ms · -98% cost)</span>`
-    : `<span class="badge badge-escalated">ESCALATED SAFELY TO FRONTIER</span>`;
+  try {
+    const d = await apiJson("/api/playground", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_input: input, json_mode: jsonMode }),
+    });
+    const box = document.getElementById("pg-verdict");
+    const isSpec = d.action === "serve_specialist";
+    const badge = isSpec
+      ? `<span class="badge badge-live">SERVED BY MINI-BRAIN (${d.latency_ms}ms · -98% cost)</span>`
+      : `<span class="badge badge-escalated">ESCALATED SAFELY TO FRONTIER</span>`;
 
-  const displayOut = isSpec
-    ? (d.structured_json ? JSON.stringify(d.structured_json, null, 2) : d.output)
-    : "Handed back to GPT/Claude — specialist refused to guess";
+    const displayOut = isSpec
+      ? (d.structured_json ? JSON.stringify(d.structured_json, null, 2) : d.output)
+      : "Handed back to GPT/Claude — specialist refused to guess";
 
-  box.innerHTML = `
-    <div>${badge}</div>
-    <div style="margin-top:8px;">
-      <div style="font-size:12px;color:var(--muted)">Routed Skill</div>
-      <div style="font-size:16px;font-weight:700">${escapeHtml(d.skill_name || "None")}</div>
-    </div>
-    <div>
-      <div style="font-size:12px;color:var(--muted)">${isSpec ? (jsonMode ? "Validated JSON Output" : "Specialist Output") : "Fallback Behavior"}</div>
-      <pre class="mono" style="color:${isSpec ? "#4ade80" : "#d8b4fe"};font-size:12.5px;margin-top:4px;white-space:pre-wrap;background:#050911;padding:8px;border-radius:6px;">${escapeHtml(displayOut)}</pre>
-    </div>
-    <div class="stat-rows">
-      <div><span>Confidence</span>${(d.specialist_confidence * 100).toFixed(1)}%</div>
-      <div><span>OOD Cosine</span>${d.ood_cosine.toFixed(3)}</div>
-      <div><span>Entropy</span>${d.normalized_entropy.toFixed(3)}</div>
-      <div><span>Router Conf</span>${(d.router_confidence * 100).toFixed(1)}%</div>
-    </div>
-    <div style="font-size:12px;color:var(--muted)">${escapeHtml(d.reason)}</div>
-  `;
+    box.innerHTML = `
+      <div>${badge}</div>
+      <div style="margin-top:8px;">
+        <div style="font-size:12px;color:var(--muted)">Routed Skill</div>
+        <div style="font-size:16px;font-weight:700">${escapeHtml(d.skill_name || "None")}</div>
+      </div>
+      <div>
+        <div style="font-size:12px;color:var(--muted)">${isSpec ? (jsonMode ? "Validated JSON Output" : "Specialist Output") : "Fallback Behavior"}</div>
+        <pre class="mono" style="color:${isSpec ? "#4ade80" : "#d8b4fe"};font-size:12.5px;margin-top:4px;white-space:pre-wrap;background:#050911;padding:8px;border-radius:6px;">${escapeHtml(displayOut)}</pre>
+      </div>
+      <div class="stat-rows">
+        <div><span>Confidence</span>${(d.specialist_confidence * 100).toFixed(1)}%</div>
+        <div><span>OOD Cosine</span>${d.ood_cosine.toFixed(3)}</div>
+        <div><span>Entropy</span>${d.normalized_entropy.toFixed(3)}</div>
+        <div><span>Router Conf</span>${(d.router_confidence * 100).toFixed(1)}%</div>
+      </div>
+      <div style="font-size:12px;color:var(--muted)">${escapeHtml(d.reason)}</div>
+    `;
+  } catch (err) {
+    showToast(`Playground error: ${err.message}`);
+  }
 }
 
 async function loadAuditSample(key) {
-  const res = await fetch(`/api/audit/sample/${key}`);
-  const data = await res.json();
-  document.getElementById("audit-name").value = data.name;
-  document.getElementById("audit-format").value = "jsonl";
-  document.getElementById("audit-content").value = data.content;
-  showToast(`Loaded ${data.rows} sample ${data.name} traces — click Run Instant Shadow Audit!`);
+  try {
+    const data = await apiJson(`/api/audit/sample/${key}`);
+    document.getElementById("audit-name").value = data.name;
+    document.getElementById("audit-format").value = "jsonl";
+    document.getElementById("audit-content").value = data.content;
+    showToast(`Loaded ${data.rows} sample ${data.name} traces — click Run Instant Shadow Audit!`);
+  } catch (err) {
+    showToast(`Failed loading sample: ${err.message}`);
+  }
+}
+
+function renderAuditResultAtThreshold(thrVal) {
+  const d = _lastAuditData;
+  if (!d) return;
+  const curve = d.shadow.threshold_curve || [];
+  let pt = curve[0] || {
+    threshold: thrVal,
+    offload_pct: d.offload_rate_pct,
+    confident_parity_pct: d.shadow.agreement_on_confident * 100,
+    confident_samples: d.shadow.confident_samples,
+    escalated_samples: d.shadow.escalated_samples,
+  };
+  let bestDiff = 99;
+  for (const c of curve) {
+    const diff = Math.abs(c.threshold - thrVal);
+    if (diff < bestDiff) { bestDiff = diff; pt = c; }
+  }
+
+  const offloadRate = pt.offload_pct / 100.0;
+  const frontierMo = d.frontier_monthly_usd;
+  const hotpathMo = frontierMo * (1 - offloadRate) + (frontierMo * offloadRate * 0.03);
+  const saveMo = Math.max(0, frontierMo - hotpathMo);
+  const savePct = frontierMo > 0 ? (saveMo / frontierMo) * 100 : 0;
+  const pass = pt.confident_parity_pct >= 96.0 && pt.offload_pct >= 50.0;
+
+  document.getElementById("audit-pareto-badge").className = `badge ${pass ? "badge-live" : "badge-shadow"}`;
+  document.getElementById("audit-pareto-badge").textContent = pass ? "PASSED PROMOTION GATE" : "TUNING / SHADOW";
+  document.getElementById("audit-thr-label").textContent = `${Math.round(pt.threshold * 100)}%`;
+  document.getElementById("audit-p-parity").textContent = `${pt.confident_parity_pct.toFixed(1)}%`;
+  document.getElementById("audit-p-offload").textContent = `${pt.offload_pct.toFixed(1)}% (${pt.confident_samples}/${d.shadow.samples_evaluated})`;
+  document.getElementById("audit-p-save").textContent = `$${Math.round(saveMo).toLocaleString()}/mo (-${savePct.toFixed(1)}%)`;
+  document.getElementById("audit-p-annual").textContent = `$${Math.round(saveMo * 12).toLocaleString()}/yr`;
 }
 
 async function runBrowserAudit() {
@@ -395,7 +583,7 @@ async function runBrowserAudit() {
   btn.disabled = true;
   btn.textContent = "Compiling & Shadow-Testing...";
   try {
-    const res = await fetch("/api/audit/run", {
+    const d = await apiJson("/api/audit/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -405,30 +593,45 @@ async function runBrowserAudit() {
         content,
       }),
     });
-    const d = await res.json();
-    if (!res.ok) {
-      showToast(d.detail || "Audit failed");
-      return;
-    }
+    _lastAuditData = d;
     _lastAuditHtml = d.html_report || "";
     _lastAuditName = `${d.workflow_name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_audit.html`;
     document.getElementById("btn-download-audit").style.display = "inline-block";
 
-    const pass = d.shadow.eligible_for_promotion;
     document.getElementById("audit-result").innerHTML = `
-      <div><span class="badge ${pass ? "badge-live" : "badge-shadow"}">${pass ? "PASSED PROMOTION GATE" : "HELD IN SHADOW"}</span></div>
-      <div style="margin-top:6px;font-size:16px;font-weight:700;">${escapeHtml(d.workflow_name)}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="audit-pareto-badge" class="badge badge-live">PASSED PROMOTION GATE</span>
+        <button class="btn-sm" id="btn-audit-cm">Inspect Confusion Matrix</button>
+      </div>
+      <div style="margin-top:4px;font-size:16px;font-weight:700;">${escapeHtml(d.workflow_name)}</div>
+      <div class="pareto-box">
+        <div class="slider-label" style="margin-bottom:4px;">
+          <span>Live Confidence Threshold Pareto Slider</span>
+          <strong id="audit-thr-label" class="mono">80%</strong>
+        </div>
+        <input type="range" id="audit-pareto-slider" min="0.50" max="0.98" step="0.02" value="0.80" />
+      </div>
       <div class="stat-rows">
-        <div><span>Confident Parity</span>${(d.shadow.agreement_on_confident * 100).toFixed(1)}%</div>
-        <div><span>Auto-Offload</span>${d.offload_rate_pct}%</div>
+        <div><span>Confident Parity</span><span id="audit-p-parity" style="display:inline;color:var(--text);"></span></div>
+        <div><span>Auto-Offload</span><span id="audit-p-offload" style="display:inline;color:var(--text);"></span></div>
         <div><span>CPU p50 Speed</span>${d.shadow.specialist_p50_ms}ms (${d.shadow.speedup_x}x)</div>
-        <div><span>Projected Savings</span>$${Math.round(d.monthly_savings_usd).toLocaleString()}/mo (-${d.savings_pct}%)</div>
+        <div><span>Projected Savings</span><span id="audit-p-save" style="display:inline;color:#4ade80;"></span></div>
       </div>
       <div style="font-size:12px;color:var(--muted);">
-        Parsed ${d.rows_parsed} rows · Diversity kept ${d.diversity.kept_count}/${d.diversity.raw_count} (unique_ratio=${d.diversity.unique_ratio}) · Cartridge ${d.cartridge_size_kb} KB · Annual savings: <strong style="color:#4ade80;">$${Math.round(d.annual_savings_usd).toLocaleString()}/yr</strong>
+        Parsed ${d.rows_parsed} rows · Diversity kept ${d.diversity.kept_count}/${d.diversity.raw_count} · Cartridge ${d.cartridge_size_kb} KB · Annual: <strong id="audit-p-annual" style="color:#4ade80;"></strong>
       </div>
     `;
-    showToast("Shadow Audit complete! You can download the standalone HTML report now.");
+    renderAuditResultAtThreshold(0.80);
+    document.getElementById("audit-pareto-slider").addEventListener("input", (e) => {
+      renderAuditResultAtThreshold(Number(e.target.value));
+    });
+    document.getElementById("btn-audit-cm").addEventListener("click", () => {
+      document.getElementById("report-detail").innerHTML = renderConfusionMatrixHtml(d.shadow);
+      document.getElementById("report-modal").style.display = "flex";
+    });
+    showToast("Shadow Audit complete! Drag the Pareto slider or download the HTML report.");
+  } catch (err) {
+    showToast(`Audit error: ${err.message}`);
   } finally {
     btn.disabled = false;
     btn.textContent = "Run Instant Shadow Audit";
@@ -450,7 +653,95 @@ function updateROI() {
   document.getElementById("roi-annual").textContent = `$${Math.round(annualSaved).toLocaleString()}/yr`;
 }
 
-// Event listeners
+// Delegated event handling (zero inline onclick -> zero stored XSS surface)
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const act = el.dataset.action;
+  try {
+    if (act === "status") {
+      await apiJson(`/api/skills/${el.dataset.sid}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: el.dataset.status }),
+      });
+      showToast(`Skill ${el.dataset.sid} set to ${el.dataset.status.toUpperCase()}`);
+      await fetchDashboard();
+    } else if (act === "recompile") {
+      await apiJson(`/api/compile/${el.dataset.wf}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: el.dataset.name }),
+      });
+      showToast(`Compiled new version of ${el.dataset.name} (now in SHADOW)`);
+      await fetchDashboard();
+    } else if (act === "shadow") {
+      const rep = await apiJson(`/api/skills/${el.dataset.sid}/shadow?auto_promote=true`, { method: "POST" });
+      showToast(`Holdout Shadow: ${(rep.agreement_on_confident * 100).toFixed(1)}% parity (${rep.confident_samples}/${rep.samples_evaluated} confident)`);
+      await fetchDashboard();
+    } else if (act === "report") {
+      await openSkillReport(el.dataset.sid);
+    } else if (act === "rollback") {
+      const res = await apiJson(`/api/skills/${el.dataset.sid}/rollback`, { method: "POST" });
+      showToast(`Rolled back ${el.dataset.sid} to v${res.rolled_back_to_version}!`);
+      await fetchDashboard();
+    } else if (act === "inspect-trace") {
+      inspectTrace(Number(el.dataset.idx));
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.dataset && el.dataset.action === "skill-thr") {
+    const lbl = document.getElementById(`thr-val-${el.dataset.sid}`);
+    if (lbl) lbl.textContent = `${Math.round(Number(el.value) * 100)}%`;
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const el = e.target;
+  if (!el.dataset) return;
+  try {
+    if (el.dataset.action === "skill-thr") {
+      await apiJson(`/api/skills/${el.dataset.sid}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confidence_threshold: Number(el.value) }),
+      });
+      showToast(`Updated confidence gate to ${Math.round(Number(el.value) * 100)}%`);
+    } else if (el.dataset.action === "skill-pin") {
+      const val = el.value ? [el.value] : [];
+      await apiJson(`/api/skills/${el.dataset.sid}/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ always_escalate_labels: val }),
+      });
+      showToast(val.length ? `Pinned '${val[0]}' to ALWAYS escalate to Frontier` : "Cleared high-risk escalation pin");
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+document.querySelectorAll(".snip-tab").forEach((b) => {
+  b.addEventListener("click", () => {
+    _activeSnip = b.dataset.snip;
+    renderHeroSnippet();
+  });
+});
+
+document.getElementById("btn-copy-snip").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(getHeroSnippet(_activeSnip));
+    showToast("Copied integration snippet!");
+  } catch (_) {
+    showToast("Select and copy the snippet above.");
+  }
+});
+
 document.getElementById("btn-tour").addEventListener("click", () => openTour(0));
 document.getElementById("tour-close").addEventListener("click", closeTour);
 document.getElementById("tour-prev").addEventListener("click", () => { if (_tourIdx > 0) { _tourIdx--; renderTourStep(); } });
@@ -461,15 +752,20 @@ document.getElementById("tour-next").addEventListener("click", () => {
 document.getElementById("trace-close").addEventListener("click", () => {
   document.getElementById("trace-modal").style.display = "none";
 });
+document.getElementById("report-close").addEventListener("click", () => {
+  document.getElementById("report-modal").style.display = "none";
+});
 
 document.getElementById("btn-demo").addEventListener("click", async () => {
   const btn = document.getElementById("btn-demo");
   btn.disabled = true;
   btn.textContent = "Compiling 3 Mini-Brains...";
   try {
-    await fetch("/api/demo/bootstrap", { method: "POST" });
+    await apiJson("/api/demo/bootstrap", { method: "POST" });
     showToast("Compiled 3 isolated specialist cartridges + streamed live traffic!");
     await fetchDashboard();
+  } catch (err) {
+    showToast(`Demo bootstrap failed: ${err.message}`);
   } finally {
     btn.disabled = false;
     btn.textContent = "Load 3-Workload Live Demo";
@@ -477,16 +773,23 @@ document.getElementById("btn-demo").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-drift").addEventListener("click", async () => {
-  const res = await fetch("/api/demo/drift", { method: "POST" });
-  const data = await res.json();
-  showToast(data.hotpath.reason || "Simulated prompt drift");
-  await fetchDashboard();
+  try {
+    const data = await apiJson("/api/demo/drift", { method: "POST" });
+    showToast(data.hotpath.reason || "Simulated prompt drift");
+    await fetchDashboard();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 document.getElementById("btn-reset").addEventListener("click", async () => {
-  await fetch("/api/demo/reset", { method: "POST" });
-  showToast("Reset traces, drift alerts, and cartridges.");
-  await fetchDashboard();
+  try {
+    await apiJson("/api/demo/reset", { method: "POST" });
+    showToast("Reset traces, drift alerts, and cartridges.");
+    await fetchDashboard();
+  } catch (err) {
+    showToast(err.message);
+  }
 });
 
 document.getElementById("btn-test-route").addEventListener("click", runPlayground);
@@ -527,10 +830,11 @@ document.getElementById("audit-file").addEventListener("change", async (e) => {
   document.getElementById(id).addEventListener("input", updateROI);
 });
 
+renderHeroSnippet();
 updateROI();
 fetchDashboard().then(() => {
   try {
-    if (!localStorage.getItem("hotpath_tour_seen_v3")) {
+    if (!localStorage.getItem("hotpath_tour_seen_v4")) {
       openTour(0);
     }
   } catch (_) {}
