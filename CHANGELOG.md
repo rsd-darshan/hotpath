@@ -2,6 +2,11 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.6.0] - 2026-11-27
+### Added
+- **Top-3 Calibrated Class Probability Bars in Smart Bouncer Playground**: Exposes `top_predictions` on `PredictionResult` & `RouteDecision` and renders live probability bars so evaluators visually see why routine prompts serve locally while ambiguous/OOD inputs escalate to Frontier.
+- **GitOps Cartridge CI Workflow Template**: Added `deploy/github_actions_compile_cartridge.yml` automating trace export → `hotpath compile --min-parity` → `hotpath verify-bundle` → VPC import in safe `SHADOW` mode.
+
 ## [1.5.0] - 2026-11-27
 ### Added
 - **Offline CI Cartridge Compiler (`hotpath compile`)**: Compile universal JSONL/CSV logs (plain, OpenAI `messages`, Helicone, LangSmith), enforce a holdout parity gate (`--min-parity`), and emit a SHA-256 signed `.hotpath.zip` bundle ready for `hotpath verify-bundle` and VPC import.

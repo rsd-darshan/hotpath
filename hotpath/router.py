@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from typing import Dict, List, Optional, Sequence, Set
 
 import torch
@@ -63,6 +63,7 @@ class RouteDecision:
     ood_cosine: float
     latency_ms: float
     reason: str
+    top_predictions: List[Dict] = field(default_factory=list)
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -310,6 +311,7 @@ class ContinualBouncer:
                 ood_cosine=pred.ood_cosine,
                 latency_ms=total_ms,
                 reason=f"Ambiguous workflow routing (router_conf={router_conf:.2f} < 0.70)",
+                top_predictions=pred.top_predictions,
             )
 
         if pred.output in always_esc:
@@ -324,6 +326,7 @@ class ContinualBouncer:
                 ood_cosine=pred.ood_cosine,
                 latency_ms=total_ms,
                 reason=f"High-risk label '{pred.output}' pinned to always-escalate to Frontier",
+                top_predictions=pred.top_predictions,
             )
 
         if not pred.in_distribution:
@@ -345,6 +348,7 @@ class ContinualBouncer:
                 ood_cosine=pred.ood_cosine,
                 latency_ms=total_ms,
                 reason="Escalated safely to Frontier (" + ", ".join(reasons) + ")",
+                top_predictions=pred.top_predictions,
             )
 
         return RouteDecision(
@@ -358,4 +362,5 @@ class ContinualBouncer:
             ood_cosine=pred.ood_cosine,
             latency_ms=total_ms,
             reason=f"Served by isolated {skill.name} cartridge (conf={pred.confidence:.2f}, thr={conf_thr:.2f})",
+            top_predictions=pred.top_predictions,
         )

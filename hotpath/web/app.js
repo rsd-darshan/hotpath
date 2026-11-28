@@ -585,6 +585,20 @@ async function runPlayground() {
         </div>`
       : "";
 
+    const topPredsHtml = (d.top_predictions && d.top_predictions.length)
+      ? `<div class="race-box" style="gap:5px;">
+          <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.4px;">Calibrated Class Probabilities (Top ${d.top_predictions.length})</div>
+          ${d.top_predictions.map((tp, idx) => {
+            const pct = Math.round(Number(tp.probability) * 1000) / 10;
+            const barColor = idx === 0 ? (isSpec ? "#22c55e" : "#a855f7") : "#475569";
+            return `<div class="race-row">
+              <div class="race-head"><span>${escapeHtml(tp.label)}</span><span>${pct.toFixed(1)}%</span></div>
+              <div class="race-track" style="height:7px;"><div style="height:100%;width:${Math.max(2, pct)}%;background:${barColor};border-radius:999px;"></div></div>
+            </div>`;
+          }).join("")}
+        </div>`
+      : "";
+
     box.innerHTML = `
       <div>${badge}</div>
       ${raceHtml}
@@ -596,6 +610,7 @@ async function runPlayground() {
         <div style="font-size:12px;color:var(--muted)">${isSpec ? (jsonMode ? "Validated JSON Output" : "Specialist Output") : "Fallback Behavior"}</div>
         <pre class="mono" style="color:${isSpec ? "#4ade80" : "#d8b4fe"};font-size:12.5px;margin-top:4px;white-space:pre-wrap;background:#050911;padding:8px;border-radius:6px;">${escapeHtml(displayOut)}</pre>
       </div>
+      ${topPredsHtml}
       <div class="stat-rows">
         <div><span>Confidence</span>${(d.specialist_confidence * 100).toFixed(1)}%</div>
         <div><span>OOD Cosine</span>${d.ood_cosine.toFixed(3)}</div>

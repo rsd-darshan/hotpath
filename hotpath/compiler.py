@@ -11,7 +11,7 @@ import json
 import math
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -53,6 +53,7 @@ class PredictionResult:
     ood_cosine: float
     latency_ms: float
     in_distribution: bool
+    top_predictions: List[Dict[str, float | str]] = field(default_factory=list)
 
 
 class CompiledSkill:
@@ -99,6 +100,13 @@ class CompiledSkill:
         confidence = float(conf_t.item())
         pred_idx = int(idx_t.item())
 
+        top_k = min(3, len(self.labels))
+        top_vals, top_idxs = torch.topk(probs, k=top_k)
+        top_preds = [
+            {"label": self.labels[int(i.item())], "probability": round(float(v.item()), 4)}
+            for v, i in zip(top_vals, top_idxs)
+        ]
+
         k = max(len(self.labels), 2)
         entropy = float(-(probs * probs.clamp(min=1e-9).log()).sum().item())
         norm_entropy = entropy / math.log(k)
@@ -121,6 +129,7 @@ class CompiledSkill:
             ood_cosine=round(ood_cosine, 4),
             latency_ms=round(latency_ms, 3),
             in_distribution=in_dist,
+            top_predictions=top_preds,
         )
 
     @staticmethod

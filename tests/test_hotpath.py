@@ -254,6 +254,8 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
     pg_frt = r_pg_frt.json()
     assert pg_frt["action"] == "serve_specialist"
     assert pg_frt["structured_json"]["queue"] == "DETENTION_CLAIM"
+    assert len(pg_frt["top_predictions"]) == 3
+    assert pg_frt["top_predictions"][0]["label"] == "DETENTION_CLAIM"
 
     r_pg_ood = client.post("/api/playground", json={"user_input": OOD_EDGE_CASES[0]})
     assert r_pg_ood.json()["action"] == "escalate_to_frontier"

@@ -1,0 +1,64 @@
+# Example GitOps GitHub Actions workflow: compile, cryptographically verify, and deploy
+# a Hotpath specialist cartridge bundle (.hotpath.zip) to your VPC proxy automatically.
+name: Compile & Verify Hotpath Cartridge
+
+on:
+  workflow_dispatch:
+    inputs:
+      workflow_name:
+        description: "Friendly skill name"
+        required: true
+        default: "Support Ticket Triage"
+      workflow_key:
+        description: "X-Hotpath-Workflow header key"
+        required: true
+        default: "support_triage"
+      min_parity:
+        description: "Minimum unseen holdout parity gate (0.0-1.0)"
+        required: true
+        default: "0.96"
+
+jobs:
+  compile-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Hotpath
+        run: |
+          pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install hotpath-ai
+
+      - name: Export latest frontier traces from VPC proxy
+        env:
+          HOTPATH_URL: ${{ secrets.HOTPATH_VPC_URL }}
+          HOTPATH_ADMIN_TOKEN: ${{ secrets.HOTPATH_ADMIN_TOKEN }}
+        run: |
+          curl -fsSL "$HOTPATH_URL/api/traces/export?format=jsonl&limit=4000" \
+            -H "Authorization: Bearer $HOTPATH_ADMIN_TOKEN" \
+            -o traces.jsonl
+
+      - name: Compile isolated cartridge & enforce holdout parity gate
+        run: |
+          hotpath compile traces.jsonl \
+            --name "${{ inputs.workflow_name }}" \
+            --workflow "${{ inputs.workflow_key }}" \
+            --min-parity "${{ inputs.min_parity }}" \
+            --out cartridge.hotpath.zip
+
+      - name: Cryptographically verify SHA-256 & weights_only=True
+        run: hotpath verify-bundle cartridge.hotpath.zip
+
+      - name: Import verified cartridge into VPC proxy (safe SHADOW mode)
+        env:
+          HOTPATH_URL: ${{ secrets.HOTPATH_VPC_URL }}
+          HOTPATH_ADMIN_TOKEN: ${{ secrets.HOTPATH_ADMIN_TOKEN }}
+        run: |
+          curl -fsSL -X POST "$HOTPATH_URL/api/skills/import" \
+            -H "Authorization: Bearer $HOTPATH_ADMIN_TOKEN" \
+            -H "Content-Type: application/zip" \
+            --data-binary @cartridge.hotpath.zip
