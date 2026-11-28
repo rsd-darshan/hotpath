@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hotpath v1.3 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <title>Hotpath v1.4 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,13 +12,14 @@
       <div class="brand">
         <div class="logo-badge">HP</div>
         <div>
-          <h1>Hotpath <span class="ver-tag">v1.3</span></h1>
+          <h1>Hotpath <span class="ver-tag">v1.4</span></h1>
           <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages) · Prometheus (/metrics)</div>
         </div>
       </div>
       <div class="actions">
         <span class="pill-live"><span class="dot"></span> Proxy Ready</span>
         <button id="btn-tour" class="btn-tour">Interactive Tour</button>
+        <button id="btn-api-docs">API &amp; CLI Docs</button>
         <button id="btn-demo" class="btn-primary">Load 3-Workload Live Demo</button>
         <button id="btn-stream-batch">Simulate 20 Live Calls</button>
         <button id="btn-drift">Simulate Prompt Drift</button>
@@ -182,13 +183,14 @@
       </div>
       <div class="audit-grid">
         <div>
-          <div class="audit-meta-row">
+          <div class="audit-meta-row" style="grid-template-columns:1.2fr 0.6fr 0.8fr 0.8fr;">
             <input type="text" id="audit-name" value="Custom Agent Workflow" placeholder="Workflow name" />
             <select id="audit-format">
               <option value="jsonl" selected>JSONL</option>
               <option value="csv">CSV</option>
             </select>
-            <input type="number" id="audit-calls" value="500000" min="1000" step="50000" title="Monthly calls" />
+            <input type="number" id="audit-calls" value="500000" min="1000" step="50000" title="Monthly calls" placeholder="Monthly calls" />
+            <input type="number" id="audit-cost100k" value="234" min="1" step="10" title="Frontier USD per 100k calls" placeholder="$/100k" />
           </div>
           <textarea id="audit-content" style="min-height:135px;font-family:var(--mono);font-size:12px;" placeholder='{"input": "Where is my order #10293?", "output": "WISMO_TRACKING"}&#10;{"input": "Need a refund for broken mug", "output": "REFUND_REQUEST"}'></textarea>
           <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
@@ -322,6 +324,20 @@
         <button id="report-close" class="btn-sm">Close</button>
       </div>
       <div id="report-detail"></div>
+    </div>
+  </div>
+
+  <!-- API & CLI Quick Reference Modal -->
+  <div id="docs-modal" class="modal-backdrop" style="display:none;">
+    <div class="tour-card" style="max-width:760px;max-height:85vh;overflow-y:auto;">
+      <div class="tour-top">
+        <span class="badge badge-frontier">Hotpath API &amp; CLI Reference (OpenAPI 3.1)</span>
+        <div style="display:flex;gap:8px;">
+          <a href="/api/openapi.json" target="_blank" rel="noopener" class="btn-sm" style="text-decoration:none;color:var(--cyan);border:1px solid var(--border);border-radius:8px;padding:5px 10px;">Raw OpenAPI JSON</a>
+          <button id="docs-close" class="btn-sm">Close</button>
+        </div>
+      </div>
+      <div id="docs-detail"></div>
     </div>
   </div>
 

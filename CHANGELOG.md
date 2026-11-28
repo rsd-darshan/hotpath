@@ -2,6 +2,11 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.4.0] - 2026-11-27
+### Added
+- **OpenAPI 3.1 Spec & In-App API/CLI Reference (`GET /api/openapi.json`)**: One-click **"API & CLI Docs"** modal in the top bar exposing every proxy endpoint, control-plane route, and CLI subcommand.
+- **Custom Frontier Cost Input & Auto-Detected Format Badge**: Browser Shadow Audit Studio now accepts custom `$/100k calls` pricing and displays the detected input log schema (`openai_chat_jsonl`, `langsmith_jsonl`, `openai_proxy_jsonl`, `jsonl`, or `csv`).
+
 ## [1.3.0] - 2026-11-27
 ### Added
 - **Universal Log Format Auto-Parser (`hotpath/log_parser.py`)**: Browser Shadow Audit Studio & `hotpath audit` CLI now auto-detect and parse plain `input/output` JSONL/CSV, OpenAI Chat/Fine-Tuning `{"messages": [...]}` JSONL, OpenAI/Helicone `{"request": ..., "response": ...}` logs, and LangSmith `{"inputs": ..., "outputs": ...}` exports with zero reformatting.

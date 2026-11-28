@@ -1187,7 +1187,38 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.3.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.4.0"})
+
+    async def openapi_spec(_request: Request):
+        return JSONResponse(
+            {
+                "openapi": "3.1.0",
+                "info": {
+                    "title": "Hotpath Proxy & Control Plane API",
+                    "version": "1.4.0",
+                    "description": "Drop-in OpenAI & Anthropic JIT compiler proxy with physically isolated specialist cartridges, zero-leakage holdout shadow verification, drift auto-invalidation, and gradual canary rollouts.",
+                },
+                "paths": {
+                    "/v1/chat/completions": {"post": {"summary": "OpenAI-compatible chat completions (supports stream=True SSE, JSON mode, tools/multimodal pass-through, X-Hotpath-* headers)"}},
+                    "/v1/messages": {"post": {"summary": "Anthropic Messages API compatible proxy with real upstream Claude forwarding"}},
+                    "/health": {"get": {"summary": "Liveness & loaded cartridge count"}},
+                    "/metrics": {"get": {"summary": "Prometheus text exposition metrics"}},
+                    "/api/dashboard": {"get": {"summary": "Control-plane snapshot: summary KPIs, per-workflow breakdown, detected hotpaths, skills, drift events, recent traces"}},
+                    "/api/compile/{workflow_id}": {"post": {"summary": "Compile a repetitive workflow into a new versioned weights_only=True specialist cartridge"}},
+                    "/api/skills/{skill_id}/shadow": {"post": {"summary": "Run zero-leakage unseen holdout shadow verification"}},
+                    "/api/skills/{skill_id}/report": {"get": {"summary": "Retrieve holdout confusion matrix, per-class precision/recall, disagreements, and Pareto curve"}},
+                    "/api/skills/{skill_id}/status": {"post": {"summary": "Toggle cartridge status (shadow | live | paused | stale)"}},
+                    "/api/skills/{skill_id}/config": {"post": {"summary": "Update per-skill confidence_threshold, min_ood_cosine, canary_pct (0-100), and always_escalate_labels"}},
+                    "/api/skills/{skill_id}/rollback": {"post": {"summary": "Instant 1-click rollback to a previous compiled cartridge version"}},
+                    "/api/skills/{skill_id}/export": {"get": {"summary": "Export SHA-256 signed portable .hotpath.zip cartridge bundle"}},
+                    "/api/skills/import": {"post": {"summary": "Verify SHA-256 & weights_only=True and import a .hotpath.zip bundle safely in SHADOW mode"}},
+                    "/api/audit/run": {"post": {"summary": "Offline Shadow Audit for plain JSONL/CSV, OpenAI messages, Helicone, or LangSmith logs"}},
+                    "/api/traces/export": {"get": {"summary": "Export routing audit trail as JSONL or formula-safe CSV"}},
+                    "/api/traces/prune": {"post": {"summary": "Prune traces older than N days and checkpoint SQLite WAL"}},
+                    "/api/alerts/test": {"post": {"summary": "Validate SSRF rules and test Slack/JSON drift webhook connectivity"}},
+                },
+            }
+        )
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1236,7 +1267,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "1.3.0",
+                "version": "1.4.0",
                 "summary": engine.store.summary_metrics(),
                 "workflow_breakdown": engine.store.get_workflow_live_breakdown(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
@@ -1713,6 +1744,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
     routes: List[Any] = [
         Route("/", root, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
+        Route("/api/openapi.json", openapi_spec, methods=["GET"]),
         Route("/metrics", metrics, methods=["GET"]),
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/messages", anthropic_messages, methods=["POST"]),

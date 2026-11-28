@@ -725,6 +725,7 @@ async function runBrowserAudit() {
         name: document.getElementById("audit-name").value.trim() || "Custom Workflow",
         format: document.getElementById("audit-format").value,
         monthly_calls: Number(document.getElementById("audit-calls").value) || 500000,
+        cost_per_100k: Number(document.getElementById("audit-cost100k").value) || 234,
         content,
       }),
     });
@@ -753,7 +754,7 @@ async function runBrowserAudit() {
         <div><span>Projected Savings</span><span id="audit-p-save" style="display:inline;color:#4ade80;"></span></div>
       </div>
       <div style="font-size:12px;color:var(--muted);">
-        Parsed ${d.rows_parsed} rows · Diversity kept ${d.diversity.kept_count}/${d.diversity.raw_count} · Cartridge ${d.cartridge_size_kb} KB · Annual: <strong id="audit-p-annual" style="color:#4ade80;"></strong>
+        Format: <code style="color:#7dd3fc;">${escapeHtml(d.detected_format || "jsonl")}</code> · Parsed ${d.rows_parsed} rows · Diversity kept ${d.diversity.kept_count}/${d.diversity.raw_count} · Cartridge ${d.cartridge_size_kb} KB · Annual: <strong id="audit-p-annual" style="color:#4ade80;"></strong>
       </div>
     `;
     renderAuditResultAtThreshold(0.80);
@@ -913,6 +914,33 @@ document.getElementById("trace-close").addEventListener("click", () => {
 });
 document.getElementById("report-close").addEventListener("click", () => {
   document.getElementById("report-modal").style.display = "none";
+});
+document.getElementById("docs-close").addEventListener("click", () => {
+  document.getElementById("docs-modal").style.display = "none";
+});
+document.getElementById("btn-api-docs").addEventListener("click", async () => {
+  try {
+    const spec = await apiJson("/api/openapi.json");
+    const rows = Object.entries(spec.paths || {}).map(([path, methods]) => {
+      const [m, meta] = Object.entries(methods)[0] || ["get", {}];
+      return `<tr><td class="mono" style="color:#38bdf8;font-weight:700;">${escapeHtml(m.toUpperCase())}</td><td class="mono">${escapeHtml(path)}</td><td style="color:var(--muted);">${escapeHtml(meta.summary || "")}</td></tr>`;
+    }).join("");
+    document.getElementById("docs-detail").innerHTML = `
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;">${escapeHtml(spec.info.description || "")}</div>
+      <div style="font-size:12.5px;font-weight:700;margin:8px 0 4px;">CLI Commands</div>
+      <pre class="mono" style="background:#080d18;padding:10px;border-radius:8px;color:#86efac;white-space:pre-wrap;margin-bottom:12px;">hotpath serve --demo --port 8000     # Start OpenAI + Anthropic proxy &amp; dashboard
+hotpath audit logs.jsonl --html-out report.html   # Offline 48-hour shadow audit
+hotpath bench                        # 5s local CPU latency, parity &amp; OOD benchmark
+hotpath doctor                       # Preflight WAL, weights_only &amp; auth check
+hotpath verify-bundle skill.hotpath.zip  # Cryptographic SHA-256 bundle verify
+hotpath prune --days 30              # Compact SQLite WAL &amp; enforce retention</pre>
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:4px;">HTTP Endpoints (${Object.keys(spec.paths || {}).length})</div>
+      <table><thead><tr><th>Method</th><th>Path</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>
+    `;
+    document.getElementById("docs-modal").style.display = "flex";
+  } catch (err) {
+    showToast(`Could not load OpenAPI spec: ${err.message}`);
+  }
 });
 
 document.getElementById("btn-demo").addEventListener("click", async () => {

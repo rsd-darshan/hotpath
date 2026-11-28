@@ -162,6 +162,10 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
     assert r_health.json()["status"] == "ok"
     assert r_health.headers["x-content-type-options"] == "nosniff"
     assert r_health.headers["x-frame-options"] == "DENY"
+    r_oa = client.get("/api/openapi.json")
+    assert r_oa.status_code == 200
+    assert r_oa.json()["openapi"] == "3.1.0"
+    assert "/v1/chat/completions" in r_oa.json()["paths"]
 
     boot_data = client.post("/api/demo/bootstrap").json()
     assert len(boot_data["skills"]) == 3
