@@ -4,9 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hotpath v1.7 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
   <div class="wrap">
     <header class="topbar">
       <div class="brand">
@@ -18,14 +22,25 @@
       </div>
       <div class="actions">
         <span class="pill-live"><span class="dot"></span> Proxy Ready</span>
-        <button id="btn-tour" class="btn-tour">Interactive Tour</button>
-        <button id="btn-api-docs">API &amp; CLI Docs</button>
-        <button id="btn-demo" class="btn-primary">Load 3-Workload Live Demo</button>
-        <button id="btn-stream-batch">Simulate 20 Live Calls</button>
-        <button id="btn-drift">Simulate Prompt Drift</button>
-        <button id="btn-reset">Reset</button>
+        <button id="btn-tour" class="btn-tour">Guided Tour</button>
+        <button id="btn-api-docs" class="btn-ghost">API &amp; CLI</button>
+        <button id="btn-demo" class="btn-primary">Load 3-Workload Demo</button>
+        <button id="btn-stream-batch">Simulate 20 Calls</button>
+        <button id="btn-drift" class="btn-warn">Simulate Drift</button>
+        <button id="btn-reset" class="btn-ghost">Reset</button>
       </div>
     </header>
+
+    <nav class="subnav" aria-label="Dashboard sections">
+      <a href="#sec-kpis" class="subnav-link">Overview</a>
+      <a href="#sec-charts" class="subnav-link">Live Telemetry</a>
+      <a href="#sec-playground" class="subnav-link">Smart Bouncer</a>
+      <a href="#sec-hotpaths" class="subnav-link">Hotpaths</a>
+      <a href="#sec-skills" class="subnav-link">Cartridges</a>
+      <a href="#sec-audit" class="subnav-link">Shadow Audit</a>
+      <a href="#sec-roi" class="subnav-link">ROI</a>
+      <a href="#sec-traces" class="subnav-link">Live Traces</a>
+    </nav>
 
     <div id="drift-banner" class="drift-banner" style="display:none;"></div>
 

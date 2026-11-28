@@ -5,9 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hotpath — Cut Repetitive AI Agent LLM Costs 70–86% Without Forgetting</title>
   <meta name="description" content="Open-source JIT compiler and continual-routing proxy for production AI agents. Compile repetitive GPT-4o and Claude steps into isolated sub-2ms CPU mini-brains with automatic safe fallback." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div class="bg-grid" aria-hidden="true"></div>
   <header class="nav">
     <div class="container nav-inner">
       <a href="#" class="brand">
@@ -31,7 +35,7 @@
 
   <main>
     <section class="hero container">
-      <div class="eyebrow">MIT Open Source · OpenAI (/v1/chat/completions) &amp; Anthropic (/v1/messages) Proxy</div>
+      <div class="eyebrow"><span class="pulse-dot"></span> MIT Open Source · OpenAI (/v1/chat/completions) &amp; Anthropic (/v1/messages) Proxy</div>
       <h1>Stop paying GPT-4o &amp; Claude to do <span>repetitive agent chores.</span></h1>
       <p class="lead">
         Change one line (<code>base_url</code>). Hotpath watches live production traffic, compiles repetitive routing and triage steps into physically isolated <strong>~1.1 MB sub-2ms CPU mini-brains</strong>, shadow-tests them on unseen holdouts, and escalates ambiguous inputs safely back to Frontier.
@@ -41,7 +45,17 @@
         <a class="btn" href="https://github.com/rsd-darshan/hotpath" target="_blank" rel="noopener">View Source &amp; Benchmarks</a>
         <a class="btn" href="https://github.com/rsd-darshan/hotpath/releases/tag/v1.7.0" target="_blank" rel="noopener">Watch 50s Walkthrough (v1.7.0)</a>
       </div>
+      <div class="vertical-pills">
+        <span>Built for:</span>
+        <span class="v-pill">AI Customer Support &amp; Fintech Triage</span>
+        <span class="v-pill">Freight &amp; Logistics Email Routing</span>
+        <span class="v-pill">Real-Time Voice &amp; Clinic Receptionists</span>
+      </div>
       <div class="hero-media">
+        <div class="window-chrome">
+          <span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span>
+          <span class="chrome-title">Hotpath v1.7.0 · Live Control Plane, Smart Bouncer &amp; Shadow Audit Studio</span>
+        </div>
         <img src="assets/hotpath_preview.gif" alt="Hotpath v1.7 live proxy control plane, Smart Bouncer playground, canary cartridges, and real Banking77 shadow audit studio" />
       </div>
 
@@ -65,6 +79,24 @@
           <div class="stat-val purple">8x Less</div>
           <div class="stat-label">Continual Forgetting</div>
           <div class="stat-sub">Isolated cartridges + Clamped Decoupled Fisher router</div>
+        </div>
+      </div>
+
+      <div class="flow-grid">
+        <div class="flow-step">
+          <div class="flow-num">01</div>
+          <h3>1-Line Proxy Intercept</h3>
+          <p>Point your OpenAI or Anthropic client at Hotpath. Zero SDK rewrite; streaming SSE, JSON mode &amp; tools pass straight through.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">02</div>
+          <h3>Compile &amp; Shadow-Verify</h3>
+          <p>Diversity-filtered traffic compiles into an isolated ~1.1 MB cartridge and stays in <code>SHADOW</code> until unseen holdout parity clears ≥96%.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">03</div>
+          <h3>Sub-2ms Smart Bouncer</h3>
+          <p>Routine calls resolve locally in ~1.5 ms. Low-confidence, OOD, prompt-drifted, or pinned high-risk labels escalate safely to GPT/Claude.</p>
         </div>
       </div>
     </section>
@@ -180,6 +212,11 @@
 
         <div class="roi-box">
           <div>
+            <div class="roi-presets" aria-label="Stage presets">
+              <button type="button" class="preset-chip" data-calls="250000" data-pct="76" data-model="1.48">Seed · 250k/mo</button>
+              <button type="button" class="preset-chip active" data-calls="1500000" data-pct="78" data-model="2.34">Series A · 1.5M/mo</button>
+              <button type="button" class="preset-chip" data-calls="5000000" data-pct="82" data-model="2.34">Series B · 5M/mo</button>
+            </div>
             <div class="slider-group">
               <div class="slider-row">
                 <span>Monthly Repetitive Agent Calls</span>
@@ -386,6 +423,15 @@ curl http://127.0.0.1:8000/metrics`
     ["roi-calls", "roi-pct", "roi-model"].forEach((id) => {
       document.getElementById(id).addEventListener("input", updateROI);
       document.getElementById(id).addEventListener("change", updateROI);
+    });
+    document.querySelectorAll(".preset-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        document.getElementById("roi-calls").value = chip.dataset.calls;
+        document.getElementById("roi-pct").value = chip.dataset.pct;
+        document.getElementById("roi-model").value = chip.dataset.model;
+        document.querySelectorAll(".preset-chip").forEach((c) => c.classList.toggle("active", c === chip));
+        updateROI();
+      });
     });
     updateROI();
   </script>
