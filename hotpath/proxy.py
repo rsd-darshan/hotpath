@@ -11,13 +11,16 @@ Features:
 from __future__ import annotations
 
 import csv
+import hashlib
 import hmac
 import io
 import json
 import os
+import random
 import tempfile
 import time
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -27,7 +30,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -760,6 +763,108 @@ class HotpathEngine:
         self._last_shadow_reports.pop(skill_id, None)
         return {"skill": current.to_dict(), "rolled_back_to_version": chosen.version}
 
+    def export_skill_bundle(self, skill_id: str) -> Tuple[bytes, str]:
+        """Package an isolated cartridge (.pt + .meta.json + SHA-256 manifest) as a portable `.hotpath.zip`."""
+        rec = self.store.get_skill(skill_id)
+        if not rec:
+            raise KeyError(f"Skill {skill_id} not found")
+        pt_path = Path(rec.artifact_path)
+        meta_path = pt_path.with_suffix(".meta.json")
+        if not pt_path.exists() or not meta_path.exists():
+            raise ValueError(f"Artifact or metadata missing for {skill_id}")
+
+        pt_bytes = pt_path.read_bytes()
+        meta_bytes = meta_path.read_bytes()
+        manifest = {
+            "bundle_format": "hotpath-cartridge-v1",
+            "exported_at": time.time(),
+            "skill": rec.to_dict(),
+            "sha256_weights": hashlib.sha256(pt_bytes).hexdigest(),
+            "sha256_meta": hashlib.sha256(meta_bytes).hexdigest(),
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("weights.pt", pt_bytes)
+            zf.writestr("weights.meta.json", meta_bytes)
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+        filename = f"{rec.skill_id}_v{rec.version}.hotpath.zip"
+        return buf.getvalue(), filename
+
+    def import_skill_bundle(self, bundle_bytes: bytes) -> Dict[str, Any]:
+        """Verify SHA-256 integrity, load strictly via weights_only=True, and register cartridge in SHADOW."""
+        if len(bundle_bytes) > 25_000_000:
+            raise ValueError("Cartridge bundle exceeds 25 MB safety limit")
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(bundle_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"Invalid .hotpath.zip bundle: {exc}") from exc
+
+        with zf:
+            names = set(zf.namelist())
+            for req_name in ("weights.pt", "weights.meta.json", "manifest.json"):
+                if req_name not in names:
+                    raise ValueError(f"Cartridge bundle missing required entry: {req_name}")
+            pt_bytes = zf.read("weights.pt")
+            meta_bytes = zf.read("weights.meta.json")
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+
+        if manifest.get("bundle_format") != "hotpath-cartridge-v1":
+            raise ValueError("Unsupported cartridge bundle format")
+        actual_w = hashlib.sha256(pt_bytes).hexdigest()
+        actual_m = hashlib.sha256(meta_bytes).hexdigest()
+        if not hmac.compare_digest(actual_w, str(manifest.get("sha256_weights", ""))):
+            raise ValueError("Integrity check failed: SHA-256 mismatch on weights.pt")
+        if not hmac.compare_digest(actual_m, str(manifest.get("sha256_meta", ""))):
+            raise ValueError("Integrity check failed: SHA-256 mismatch on weights.meta.json")
+
+        sk_info = manifest.get("skill") or {}
+        meta = json.loads(meta_bytes.decode("utf-8"))
+        sid = str(meta["skill_id"])
+        wf_id = str(meta["workflow_id"])
+        name = str(meta["name"])
+        existing = self.store.get_skill(sid)
+        next_v = (max(existing.version, self.store.max_skill_version(sid)) + 1) if existing else 1
+
+        self.config.ensure_dirs()
+        target_pt = self.config.artifacts_dir / f"{sid}_v{next_v}.pt"
+        target_meta = target_pt.with_suffix(".meta.json")
+        target_pt.write_bytes(pt_bytes)
+        target_meta.write_bytes(meta_bytes)
+
+        # Strict weights_only=True load verifies tensors before touching SQLite/router
+        loaded = CompiledSkill.load(target_pt)
+        now = time.time()
+        rec = SkillRecord(
+            skill_id=sid,
+            workflow_id=wf_id,
+            name=name,
+            status="shadow",  # Always import in safe SHADOW mode
+            backend=str(sk_info.get("backend", "torch_fast")),
+            artifact_path=str(target_pt),
+            artifact_size_kb=round(len(pt_bytes) / 1024.0, 1),
+            labels=list(loaded.labels),
+            train_samples_raw=int(sk_info.get("train_samples_raw", 0)),
+            train_samples_kept=int(sk_info.get("train_samples_kept", 0)),
+            unique_ratio=float(sk_info.get("unique_ratio", 1.0)),
+            val_accuracy=float(sk_info.get("val_accuracy", 0.0)),
+            shadow_samples=0,
+            shadow_agreement=0.0,
+            avg_specialist_ms=float(sk_info.get("avg_specialist_ms", 1.5)),
+            avg_frontier_ms=float(sk_info.get("avg_frontier_ms", 820.0)),
+            created_at=now,
+            updated_at=now,
+            prompt_hash=str(sk_info.get("prompt_hash", "")),
+            schema_hash=str(sk_info.get("schema_hash", "none")),
+            confidence_threshold=sk_info.get("confidence_threshold"),
+            min_ood_cosine=sk_info.get("min_ood_cosine"),
+            always_escalate_labels=list(sk_info.get("always_escalate_labels") or []),
+            version=next_v,
+        )
+        self.store.upsert_skill(rec, record_version=True)
+        self._last_shadow_reports.pop(sid, None)
+        self.bouncer.register_skill(loaded, name, [name] + list(loaded.labels), epochs=6)
+        return {"status": "imported", "skill": rec.to_dict(), "sha256_verified": True}
+
     def run_shadow_test(self, skill_id: str, auto_promote: bool = False) -> Dict[str, Any]:
         """Zero-leakage Shadow Evaluation strictly using reserved holdout / post-compile traces."""
         rec = self.store.get_skill(skill_id)
@@ -1017,7 +1122,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.5.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.6.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1066,7 +1171,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.5.0",
+                "version": "0.6.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1258,6 +1363,86 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         res = await anyio.to_thread.run_sync(engine.bootstrap_live_demo)
         return JSONResponse(res)
 
+    async def export_skill(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        sid = request.path_params["skill_id"]
+        try:
+            payload, fname = await anyio.to_thread.run_sync(engine.export_skill_bundle, sid)
+            return Response(
+                content=payload,
+                media_type="application/zip",
+                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            )
+        except KeyError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    async def import_skill(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        raw = await request.body()
+        if not raw:
+            return JSONResponse({"detail": "Empty upload body"}, status_code=400)
+        try:
+            res = await anyio.to_thread.run_sync(engine.import_skill_bundle, raw)
+            return JSONResponse(res)
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    async def demo_stream_batch(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        if not engine.config.allow_demo_endpoints:
+            return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+        seed = int(time.time() * 1000) % 100_000
+        rng = random.Random(seed)
+        keys = list(WORKLOADS.keys())
+        served_spec = 0
+        escalated = 0
+        for i in range(20):
+            if i % 6 == 5:
+                wk = "freight_router"
+                spec = WORKLOADS[wk]
+                prompt_text = rng.choice(OOD_EDGE_CASES)
+                mock_out = None
+            else:
+                wk = keys[i % len(keys)]
+                spec = WORKLOADS[wk]
+                xs, ys = generate_dataset(wk, n_per_class=1, seed=seed + i, split="eval")
+                pick = rng.randrange(len(xs))
+                prompt_text = xs[pick]
+                mock_out = ys[pick]
+            res = await engine.handle_chat_completion_async(
+                ChatCompletionRequest(
+                    model=spec.frontier_model,
+                    messages=[
+                        ChatMessage(role="system", content=spec.system_prompt),
+                        ChatMessage(role="user", content=prompt_text),
+                    ],
+                    hotpath_workflow=wk,
+                    hotpath_mock_frontier_output=mock_out,
+                    hotpath_mock_frontier_ms=spec.frontier_avg_ms,
+                )
+            )
+            if str(res["hotpath"]["served_by"]).startswith("skill:"):
+                served_spec += 1
+            else:
+                escalated += 1
+        return JSONResponse(
+            {
+                "status": "streamed",
+                "calls_sent": 20,
+                "specialist_hits": served_spec,
+                "escalations": escalated,
+                "summary": await anyio.to_thread.run_sync(engine.store.summary_metrics),
+            }
+        )
+
     async def demo_reset(request: Request):
         denied = _require_admin(request)
         if denied:
@@ -1390,11 +1575,14 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         Route("/api/skills/{skill_id}/config", update_guardrails, methods=["POST"]),
         Route("/api/skills/{skill_id}/versions", list_versions, methods=["GET"]),
         Route("/api/skills/{skill_id}/rollback", rollback_version, methods=["POST"]),
+        Route("/api/skills/{skill_id}/export", export_skill, methods=["GET"]),
+        Route("/api/skills/import", import_skill, methods=["POST"]),
         Route("/api/playground", playground, methods=["POST"]),
         Route("/api/audit/sample/{key}", audit_sample, methods=["GET"]),
         Route("/api/audit/run", audit_run, methods=["POST"]),
         Route("/api/demo/drift", simulate_drift, methods=["POST"]),
         Route("/api/demo/bootstrap", demo_bootstrap, methods=["POST"]),
+        Route("/api/demo/stream-batch", demo_stream_batch, methods=["POST"]),
         Route("/api/demo/reset", demo_reset, methods=["POST"]),
     ]
     if web_dir.exists():

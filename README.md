@@ -62,12 +62,12 @@ Evaluated on strictly unseen test phrasings across 3 enterprise agent workloads 
   - **Hotpath Clamped Decoupled Post-Step Fisher:** **`63.87 ± 2.21%` avg acc** · **`72.40%` Task-1 retention (+28.4 pp)** · **`3.20 ± 2.80%` forgetting (8x less forgetting)**
 
 - **HTTP Concurrency Stress Test (`benchmarks/stress_test.py`):** **400/400 (100%)** concurrent requests under 8 threads with full SQLite trace logging → **114.2 RPS**, **59.0 ms** full HTTP p50 on a single laptop CPU.
-- **Production Hardening & Interactive Control Plane (v0.4):**
-  - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, and Prometheus `/metrics`
-  - **Security & Safe Weights:** Optional Bearer Admin Auth (`HOTPATH_ADMIN_TOKEN`), safe `torch.load(..., weights_only=True)` + `.meta.json` cartridges (zero pickle execution), SQLite WAL + thread-safe locking, and zero-XSS delegated UI
-  - **Zero-Leakage Holdout Shadow Eval & Observability:** Strictly held-out shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, and **Versioned 1-Click Cartridge Rollback (`v2 -> v1`)**
-  - **Browser Shadow Audit Studio + Live Pareto Slider:** Drag-and-drop JSONL/CSV logs, slide the confidence threshold (`0.50 -> 0.98`) to explore Offload % vs. Confident Parity vs. Monthly $ Saved in real time, and download a standalone executive HTML report
-  - **6-Step Interactive Guided Tour**, auto-detected Hotpaths panel, live SVG telemetry charts, clickable Trace Inspector showing real specialist outputs, PEFT LoRA backend (`hotpath/lora_backend.py`), and Docker VPC deployment (`docker compose up`).
+- **Production Hardening & Interactive Control Plane (v0.6):**
+  - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, raw `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, and Prometheus `/metrics`
+  - **Portable Signed Cartridges & Security:** Export/import SHA-256 verified `.hotpath.zip` bundles across staging & VPC prod (`weights_only=True` tensors + `.meta.json`), optional `HOTPATH_ADMIN_TOKEN` Bearer auth (`hmac.compare_digest`), SQLite WAL + thread-safe locking, and zero-XSS delegated UI
+  - **Zero-Leakage Holdout Shadow Eval & Observability:** Strictly held-out stratified shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, **Monotonic Versioned 1-Click Rollback**, and **Live 20-Call Traffic Simulator**
+  - **Browser Shadow Audit Studio + Executive HTML Exports:** Drag-and-drop JSONL/CSV logs, slide the live **Confidence Threshold Pareto Slider (`0.50 -> 0.98`)**, and download a standalone executive HTML report containing the Pareto tradeoff table, color-coded confusion matrix, per-class recall, and disagreement audit
+  - **6-Step Interactive Guided Tour**, auto-detected Hotpaths panel, live SVG telemetry charts, clickable Trace Inspector showing real specialist outputs, PEFT LoRA backend (`hotpath/lora_backend.py`), and 1-click Docker / Render / Fly.io / Hugging Face Spaces deployment.
 
 Reproduce everything locally in ~25 seconds:
 
@@ -109,7 +109,7 @@ client = OpenAI(
 )
 ```
 
-See `examples/drop_in_openai_client.py`, `examples/drop_in_anthropic_client.py`, and `examples/drop_in_langchain.py`.
+See `examples/drop_in_openai_client.py`, `examples/drop_in_anthropic_client.py`, `examples/drop_in_langchain.py`, and `examples/drop_in_typescript.ts` (OpenAI JS SDK + Vercel AI SDK). Full release notes in [`CHANGELOG.md`](CHANGELOG.md).
 
 ### 2b. 1-Click Cloud Demo Deployment
 

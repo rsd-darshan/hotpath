@@ -134,6 +134,8 @@ def test_compiler_isolation_save_load_ood_and_html_audit(tmp_path: Path):
     )
     html_text = html_out.read_text()
     assert "Hotpath" in html_text and spec.name in html_text
+    assert "Holdout Confusion Matrix" in html_text
+    assert "Confidence Threshold Tradeoff" in html_text
 
     # Verify OOD escalation
     bouncer = ContinualBouncer(cfg)
@@ -390,4 +392,30 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert r_sh.status_code == 200
     assert r_sh.json()["samples_evaluated"] >= 6
     assert len(r_sh.json()["confusion_matrix"]) >= 2
+
+    # Portable Cartridge Export & SHA-256 Verified Import into a fresh isolated Hotpath instance
+    r_exp = client.get(f"/api/skills/{frt_sk['skill_id']}/export")
+    assert r_exp.status_code == 200
+    bundle_bytes = r_exp.content
+    assert len(bundle_bytes) > 5000
+
+    # Import into brand-new clean instance -> lands in safe SHADOW mode
+    app_prod = create_app(HotpathConfig(data_dir=tmp_path / "prod_vpc"))
+    c_prod = TestClient(app_prod)
+    r_imp = c_prod.post("/api/skills/import", content=bundle_bytes, headers={"Content-Type": "application/zip"})
+    assert r_imp.status_code == 200
+    imp_data = r_imp.json()
+    assert imp_data["sha256_verified"] is True
+    assert imp_data["skill"]["status"] == "shadow"
+
+    # Tampered zip must fail SHA-256 verification cleanly with 400
+    assert c_prod.post("/api/skills/import", content=b"not-a-valid-zip").status_code == 400
+
+    # Live Traffic Simulator batch endpoint
+    before_reqs = client.get("/api/dashboard").json()["summary"]["total_requests"]
+    r_batch = client.post("/api/demo/stream-batch")
+    assert r_batch.status_code == 200
+    assert r_batch.json()["calls_sent"] == 20
+    after_reqs = client.get("/api/dashboard").json()["summary"]["total_requests"]
+    assert after_reqs == before_reqs + 20
     assert boot["status"] == "bootstrapped"

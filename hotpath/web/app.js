@@ -370,6 +370,7 @@ function renderSkills(skills) {
             : `<button class="btn-sm ${sk.status !== "live" ? "btn-primary" : ""}" data-action="status" data-sid="${escapeHtml(sk.skill_id)}" data-status="${toggleTarget}">${toggleLabel}</button>`}
           <button class="btn-sm" data-action="shadow" data-sid="${escapeHtml(sk.skill_id)}">Holdout Shadow</button>
           <button class="btn-sm" data-action="report" data-sid="${escapeHtml(sk.skill_id)}">Confusion Matrix</button>
+          <button class="btn-sm" data-action="export" data-sid="${escapeHtml(sk.skill_id)}">Export .zip</button>
           ${(sk.versions_count || 1) > 1
             ? `<button class="btn-sm" data-action="rollback" data-sid="${escapeHtml(sk.skill_id)}">Rollback</button>`
             : ""}
@@ -696,6 +697,22 @@ document.addEventListener("click", async (e) => {
       await fetchDashboard();
     } else if (act === "report") {
       await openSkillReport(el.dataset.sid);
+    } else if (act === "export") {
+      const headers = {};
+      try {
+        const tok = sessionStorage.getItem("hotpath_admin_token");
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+      } catch (_) {}
+      const resp = await fetch(`/api/skills/${el.dataset.sid}/export`, { headers });
+      if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${el.dataset.sid}.hotpath.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`Exported portable SHA-256 verified cartridge bundle (${el.dataset.sid}.hotpath.zip)`);
     } else if (act === "rollback") {
       const res = await apiJson(`/api/skills/${el.dataset.sid}/rollback`, { method: "POST" });
       showToast(`Rolled back ${el.dataset.sid} to v${res.rolled_back_to_version}!`);
@@ -784,6 +801,41 @@ document.getElementById("btn-demo").addEventListener("click", async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = "Load 3-Workload Live Demo";
+  }
+});
+
+document.getElementById("btn-stream-batch").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-stream-batch");
+  btn.disabled = true;
+  btn.textContent = "Streaming 20 Calls...";
+  try {
+    const res = await apiJson("/api/demo/stream-batch", { method: "POST" });
+    showToast(`Streamed 20 live calls: ${res.specialist_hits} mini-brain hits, ${res.escalations} safe escalations!`);
+    await fetchDashboard();
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Simulate 20 Live Calls";
+  }
+});
+
+document.getElementById("import-bundle-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await apiJson("/api/skills/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: buf,
+    });
+    showToast(`Imported ${res.skill.name} v${res.skill.version} (SHA-256 verified, loaded safely in SHADOW)`);
+    await fetchDashboard();
+  } catch (err) {
+    showToast(`Import failed: ${err.message}`);
+  } finally {
+    e.target.value = "";
   }
 });
 

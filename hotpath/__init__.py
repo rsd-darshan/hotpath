@@ -12,7 +12,7 @@ from .router import ContinualBouncer, RouteDecision
 from .shadow import ShadowEvaluator, ShadowReport
 from .audit_html import render_shadow_audit_html, write_shadow_audit_html
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "HotpathConfig",

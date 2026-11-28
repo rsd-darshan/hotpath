@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
+
+## [0.6.0] - 2026-11-27
+### Added
+- **Portable Cartridge Bundles (`.hotpath.zip`)**: Export any compiled specialist cartridge with SHA-256 verified manifest (`GET /api/skills/{id}/export`) and safely import into staging/production VPCs (`POST /api/skills/import`, strictly loaded via `weights_only=True`).
+- **Upgraded Standalone Executive HTML Shadow Audit Report**: Embedded Confidence Threshold Pareto Tradeoff table, color-coded Holdout Confusion Matrix, Per-Class Precision/Recall/Offload table, and Disagreement Audit rows.
+- **Live Traffic Simulator (`POST /api/demo/stream-batch`)**: One-click **"Simulate 20 Live Calls"** button in the dashboard to watch savings, offload rates, SVG charts, and trace rows stream live.
+- **TypeScript & Vercel AI SDK Example**: Added `examples/drop_in_typescript.ts`.
+
+## [0.5.0] - 2026-11-27
+### Added
+- **Real Pretrained Transformer PEFT LoRA Benchmark**: Verified `distilgpt2` (82M params) isolated LoRA adapters on Freight Router (0.19% trainable, 601.8 KB, 100% confident parity) and real human Banking77 (0.19% trainable, 607.9 KB, 91.67% accuracy / 92.94% confident parity).
+- **1-Click Cloud Deploy Kit**: `render.yaml`, `fly.toml`, and non-root Hugging Face Docker Space (`deploy/hf_space/`).
+- **1080p Product Walkthrough Video**: `assets/hotpath_demo.mp4` (49.5s, 8 scenes).
+- **Drop-In Framework Examples**: `examples/drop_in_anthropic_client.py` and `examples/drop_in_langchain.py`.
+### Fixed
+- Preserved untouched raw upstream JSON (`tool_calls`, `tool_use`, `finish_reason`, `stop_reason`) during frontier pass-through.
+- Prevented version overwrite on recompile after rollback (`v1 -> v2 -> rollback v1 -> v3`) and preserved `always_escalate_labels`.
+- Added deduplicated stratified 75/25 holdout splitting to Browser Audit and CLI Audit; guarded `/api/playground` & `/api/audit/run` with constant-time `hmac.compare_digest` admin auth and concurrency semaphore.
+
+## [0.4.0] - 2026-11-27
+### Added
+- Async non-blocking Starlette proxy (`anyio.to_thread.run_sync`, shared `httpx.AsyncClient`), real upstream Anthropic `/v1/messages` adapter, `X-Hotpath-*` headers, Prometheus `/metrics`.
+- SQLite `WAL` mode, thread-safe `RLock`, atomic shadow observation updates, and real `specialist_output` persistence.
+- Safe `torch.load(..., weights_only=True)` + `.meta.json` cartridge format (zero pickle execution).
+- Zero-leakage holdout Shadow Evaluation, Confusion Matrix & Disagreement Inspector modal, Live Confidence Threshold Pareto Slider, Per-Skill Confidence Sliders, High-Risk "Always-Escalate" Label Pins, and 1-Click Cartridge Rollback.
+
+## [0.3.0] - 2026-11-27
+### Added
+- 6-step Interactive Spotlight Guided Tour, Browser Shadow Audit Studio, live SVG telemetry charts, and clickable Trace Inspector modal.
+
+## [0.2.0] - 2026-11-27
+### Added
+- Initial public release: OpenAI & Anthropic proxy, anti-collapse `DiversityFilter`, Clamped Decoupled Post-Step Fisher continual router, prompt/schema drift invalidation, structured JSON extraction, PEFT LoRA backend, real public dataset benchmarks (CLINC150, Banking77, AG News + IMDB), and Docker support.
