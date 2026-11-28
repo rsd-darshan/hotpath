@@ -485,6 +485,13 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert r_exp_c.status_code == 200
     assert "served_by" in r_exp_c.text.splitlines()[0]
     assert "wire_headers" in r_pg.json()
+    # Per-workflow breakdown in dashboard + SSRF rejection on /api/alerts/test
+    dash_v12 = client.get("/api/dashboard").json()
+    assert len(dash_v12["workflow_breakdown"]) == 3
+    assert all("offload_pct" in row and "savings_pct" in row for row in dash_v12["workflow_breakdown"])
+    r_hook_bad = client.post("/api/alerts/test", json={"webhook_url": "https://169.254.169.254/latest/meta-data/"})
+    assert r_hook_bad.status_code == 400
+    assert r_hook_bad.json()["delivered"] is False
     assert boot["status"] == "bootstrapped"
 
 

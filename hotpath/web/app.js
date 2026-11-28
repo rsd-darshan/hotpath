@@ -190,6 +190,7 @@ async function fetchDashboard() {
     renderDrift(data.drift_events || [], data.skills || []);
     renderSummary(data.summary);
     renderCharts(data.summary, data.skills || []);
+    renderWorkflowBreakdown(data.workflow_breakdown || []);
     renderHotpaths(data.hotpaths || [], data.skills || []);
     renderSkills(data.skills || []);
     renderTraces(_lastTraces);
@@ -279,6 +280,29 @@ function renderCharts(s, skills) {
       <text x="175" y="72" fill="#d8b4fe" font-size="11">Safe Escalation: ${esc} (${escPct}%)</text>
     </svg>
   `;
+}
+
+function renderWorkflowBreakdown(rows) {
+  const tbody = document.getElementById("wf-breakdown-body");
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="empty">Load the demo to view per-workflow savings breakdown.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map((r) => {
+    const cls = r.status === "live" ? "badge-live" : r.status === "stale" ? "badge-stale" : "badge-shadow";
+    return `
+      <tr>
+        <td style="font-weight:600;">${escapeHtml(r.workflow_name)}</td>
+        <td><span class="badge ${cls}">${escapeHtml(r.status)}</span></td>
+        <td class="mono">${r.live_calls}</td>
+        <td class="mono" style="color:#38bdf8;">${Number(r.offload_pct).toFixed(1)}% (${r.specialist_hits})</td>
+        <td class="mono" style="color:#d8b4fe;">${r.escalations}</td>
+        <td class="mono">${r.spec_avg_ms > 0 ? Number(r.spec_avg_ms).toFixed(2) + " ms" : "—"}</td>
+        <td class="mono" style="color:#4ade80;">-${Number(r.savings_pct).toFixed(1)}% ($${Number(r.saved_usd).toFixed(4)})</td>
+      </tr>
+    `;
+  }).join("");
 }
 
 function renderHotpaths(hotpaths, skills) {

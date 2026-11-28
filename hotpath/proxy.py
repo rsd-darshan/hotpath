@@ -106,6 +106,10 @@ class RollbackRequest(BaseModel):
     version: Optional[int] = None
 
 
+class AlertTestRequest(BaseModel):
+    webhook_url: Optional[str] = None
+
+
 class PlaygroundRequest(BaseModel):
     user_input: str
     system_prompt: str = ""
@@ -1177,7 +1181,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.1.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.2.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1226,8 +1230,9 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "1.1.0",
+                "version": "1.2.0",
                 "summary": engine.store.summary_metrics(),
+                "workflow_breakdown": engine.store.get_workflow_live_breakdown(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
                     {
@@ -1423,6 +1428,36 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
         res = await anyio.to_thread.run_sync(engine.bootstrap_live_demo)
         return JSONResponse(res)
+
+    async def test_alert_webhook(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        try:
+            raw = await request.body()
+            req = AlertTestRequest.model_validate_json(raw) if raw else AlertTestRequest()
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        url = (req.webhook_url or engine.config.drift_webhook_url or "").strip()
+        if not url:
+            return JSONResponse({"detail": "No webhook_url provided and HOTPATH_DRIFT_WEBHOOK_URL is unset"}, status_code=400)
+        from .drift import DriftEvent
+        test_ev = DriftEvent(
+            id=None,
+            timestamp=time.time(),
+            skill_id="skill_test",
+            workflow_key="hotpath_webhook_test",
+            reason="webhook_connectivity_test",
+            old_prompt_hash="00000000",
+            new_prompt_hash="11111111",
+            old_schema_hash="none",
+            new_schema_hash="none",
+        )
+        payload = build_drift_webhook_payload(test_ev, "Hotpath Drift Alert Test")
+        ok, detail = await send_drift_webhook_async(
+            url, payload, http_client=getattr(request.app.state, "http_client", None)
+        )
+        return JSONResponse({"delivered": ok, "detail": detail}, status_code=200 if ok else 400)
 
     async def export_traces(request: Request):
         denied = _require_admin(request)
@@ -1686,6 +1721,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/messages", anthropic_messages, methods=["POST"]),
         Route("/api/dashboard", dashboard, methods=["GET"]),
+        Route("/api/alerts/test", test_alert_webhook, methods=["POST"]),
         Route("/api/traces/export", export_traces, methods=["GET"]),
         Route("/api/compile/{workflow_id}", compile_wf, methods=["POST"]),
         Route("/api/skills/{skill_id}/shadow", shadow_eval, methods=["POST"]),

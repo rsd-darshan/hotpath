@@ -323,6 +323,42 @@ class TraceStore:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_trace(r) for r in rows]
 
+    def get_workflow_live_breakdown(self) -> List[Dict[str, Any]]:
+        """Post-compile per-workflow offload, latency, and USD savings breakdown."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    t.workflow_id,
+                    COALESCE(s.name, t.workflow_id) AS workflow_name,
+                    COALESCE(s.status, 'uncompiled') AS status,
+                    SUM(CASE WHEN t.served_by != 'frontier' THEN 1 ELSE 0 END) AS live_calls,
+                    SUM(CASE WHEN t.served_by LIKE 'skill:%' THEN 1 ELSE 0 END) AS specialist_hits,
+                    SUM(CASE WHEN t.served_by IN ('escalated_to_frontier', 'drift_fallback') THEN 1 ELSE 0 END) AS escalations,
+                    COALESCE(AVG(CASE WHEN t.served_by LIKE 'skill:%' THEN t.latency_ms END), 0.0) AS spec_avg_ms,
+                    COALESCE(SUM(CASE WHEN t.served_by != 'frontier' THEN t.frontier_cost_usd ELSE 0.0 END), 0.0) AS live_frontier_usd,
+                    COALESCE(SUM(CASE WHEN t.served_by != 'frontier' THEN t.actual_cost_usd ELSE 0.0 END), 0.0) AS live_actual_usd
+                FROM traces t
+                LEFT JOIN skills s ON s.workflow_id = t.workflow_id
+                GROUP BY t.workflow_id
+                ORDER BY live_frontier_usd DESC
+                """
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            live = int(d["live_calls"] or 0)
+            hits = int(d["specialist_hits"] or 0)
+            f_usd = float(d["live_frontier_usd"] or 0.0)
+            a_usd = float(d["live_actual_usd"] or 0.0)
+            saved = max(0.0, f_usd - a_usd)
+            d["offload_pct"] = round((hits / live * 100.0), 1) if live > 0 else 0.0
+            d["saved_usd"] = round(saved, 6)
+            d["savings_pct"] = round((saved / f_usd * 100.0), 1) if f_usd > 0 else 0.0
+            d["spec_avg_ms"] = round(float(d["spec_avg_ms"] or 0.0), 2)
+            out.append(d)
+        return out
+
     def get_workflow_stats(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
