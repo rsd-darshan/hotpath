@@ -4,8 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/rsd-darshan/hotpath?color=22c55e)](https://github.com/rsd-darshan/hotpath/releases/latest)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-38bdf8.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-a855f7.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/Live%20Site-rsd--darshan.github.io%2Fhotpath-22c55e)](https://rsd-darshan.github.io/hotpath/)
 
-**The JIT compiler and continual-routing proxy for production AI agents.**
+**The JIT compiler and continual-routing proxy for production AI agents.** · **[Product Overview & ROI Calculator →](https://rsd-darshan.github.io/hotpath/)**
 
 Stop paying a frontier model (GPT-4o / Claude Sonnet) for repetitive, narrow agent steps — classifying support tickets, routing freight broker emails, or handling routine clinic booking turns.
 
