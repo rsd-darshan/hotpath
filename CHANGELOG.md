@@ -2,6 +2,11 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.7.0] - 2026-11-27
+### Added
+- **Multi-Visitor Public Demo Session Isolation (`HOTPATH_PUBLIC_DEMO_ISOLATION=1`)**: Cookie-scoped per-visitor LRU sandboxes cloned in ~15 ms from the pre-bootstrapped demo state so concurrent visitors on Render, Fly.io, or Hugging Face Spaces can click Reset, Simulate Prompt Drift, or tune guardrails without affecting anyone else.
+- **Looping README Preview GIF & Refreshed v1.7 1080p Demo Video**: Added `assets/hotpath_preview.gif` and updated `assets/hotpath_demo.mp4` showcasing the Side-by-Side Latency Race, Top-3 Calibrated Class Probabilities, Per-Workflow Breakdown, and Real Human Banking77 Shadow Audit.
+
 ## [1.6.0] - 2026-11-27
 ### Added
 - **Top-3 Calibrated Class Probability Bars in Smart Bouncer Playground**: Exposes `top_predictions` on `PredictionResult` & `RouteDecision` and renders live probability bars so evaluators visually see why routine prompts serve locally while ambiguous/OOD inputs escalate to Frontier.

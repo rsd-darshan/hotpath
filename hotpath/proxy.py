@@ -18,10 +18,13 @@ import json
 import os
 import random
 import re
+import shutil
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -1150,8 +1153,94 @@ async def _sse_stream(oai_payload: Dict[str, Any]) -> AsyncIterator[bytes]:
 
 
 def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
-    engine = HotpathEngine(config=config)
+    base_engine = HotpathEngine(config=config)
     web_dir = Path(__file__).parent / "web"
+
+    # Multi-visitor demo session manager (enabled via HOTPATH_PUBLIC_DEMO_ISOLATION=1)
+    # Clones the pre-bootstrapped SQLite DB + cartridges in ~15ms per visitor so Reset/Drift
+    # clicked by one visitor NEVER affects another concurrent visitor on a hosted demo URL.
+    _sess_lock = threading.RLock()
+    _sessions: "OrderedDict[str, HotpathEngine]" = OrderedDict()
+
+    def _clone_engine_for_session(sid: str) -> HotpathEngine:
+        sess_root = base_engine.config.data_dir / "sessions" / sid
+        sess_cart = sess_root / "cartridges"
+        sess_cart.mkdir(parents=True, exist_ok=True)
+        # Copy pre-bootstrapped SQLite DB (WAL-flushed) + cartridge artifacts into isolated dir
+        base_db = base_engine.config.db_path
+        if base_db and base_db.exists():
+            try:
+                with base_engine.store._lock, base_engine.store._connect() as conn:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
+            shutil.copy2(base_db, sess_root / "hotpath.db")
+        base_cart = base_engine.config.artifacts_dir
+        if base_cart and base_cart.exists():
+            for f in base_cart.iterdir():
+                if f.is_file():
+                    shutil.copy2(f, sess_cart / f.name)
+
+        sess_cfg = HotpathConfig(
+            data_dir=sess_root,
+            upstream_base_url=base_engine.config.upstream_base_url,
+            upstream_api_key=base_engine.config.upstream_api_key,
+            anthropic_base_url=base_engine.config.anthropic_base_url,
+            anthropic_api_key=base_engine.config.anthropic_api_key,
+            admin_token=base_engine.config.admin_token,
+            drift_webhook_url=base_engine.config.drift_webhook_url,
+            allow_mock_frontier=base_engine.config.allow_mock_frontier,
+            allow_demo_endpoints=base_engine.config.allow_demo_endpoints,
+            isolate_demo_sessions=False,
+            allow_server_key_fallback=base_engine.config.allow_server_key_fallback,
+            max_request_bytes=base_engine.config.max_request_bytes,
+            confidence_threshold=base_engine.config.confidence_threshold,
+            max_normalized_entropy=base_engine.config.max_normalized_entropy,
+            min_ood_cosine=base_engine.config.min_ood_cosine,
+        )
+        sess_eng = HotpathEngine(config=sess_cfg)
+        # Re-point artifact_path rows in cloned SQLite to this session's cartridges dir
+        for sk in sess_eng.store.list_skills():
+            fname = Path(sk.artifact_path).name
+            new_p = sess_cart / fname
+            if new_p.exists() and str(new_p) != sk.artifact_path:
+                sk.artifact_path = str(new_p)
+                sess_eng.store.upsert_skill(sk, record_version=False)
+        sess_eng._last_shadow_reports = dict(base_engine._last_shadow_reports)
+        return sess_eng
+
+    def _get_engine(request: Request) -> Tuple[HotpathEngine, Optional[str]]:
+        if not base_engine.config.isolate_demo_sessions:
+            return base_engine, None
+        raw_sid = request.cookies.get("hotpath_sid", "")
+        new_cookie: Optional[str] = None
+        if not re.fullmatch(r"[a-f0-9]{16}", raw_sid):
+            raw_sid = uuid.uuid4().hex[:16]
+            new_cookie = raw_sid
+        with _sess_lock:
+            if raw_sid in _sessions:
+                _sessions.move_to_end(raw_sid)
+                return _sessions[raw_sid], new_cookie
+            eng = _clone_engine_for_session(raw_sid)
+            _sessions[raw_sid] = eng
+            while len(_sessions) > max(base_engine.config.max_demo_sessions, 2):
+                old_sid, _ = _sessions.popitem(last=False)
+                old_dir = base_engine.config.data_dir / "sessions" / old_sid
+                shutil.rmtree(old_dir, ignore_errors=True)
+            return eng, new_cookie
+
+    def _attach_cookie(resp: Response, new_sid: Optional[str]) -> Response:
+        if new_sid:
+            resp.set_cookie(
+                "hotpath_sid",
+                new_sid,
+                max_age=86400,
+                httponly=True,
+                samesite="lax",
+            )
+        return resp
+
+    engine = base_engine
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
@@ -1180,14 +1269,25 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             raise ValueError(f"Request body exceeds {engine.config.max_request_bytes} bytes")
         return json.loads(raw.decode("utf-8")) if raw else {}
 
-    async def root(_request: Request):
+    async def root(request: Request):
+        _eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         index = web_dir / "index.html"
-        if index.exists():
-            return FileResponse(str(index))
-        return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
+        resp = FileResponse(str(index)) if index.exists() else HTMLResponse("<h1>Hotpath Proxy Running</h1>")
+        return _attach_cookie(resp, new_sid)
 
-    async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.6.0"})
+    async def health(request: Request):
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
+        return _attach_cookie(
+            JSONResponse(
+                {
+                    "status": "ok",
+                    "skills_loaded": len(eng.bouncer.skills),
+                    "version": "1.7.0",
+                    "isolated_demo_sessions": base_engine.config.isolate_demo_sessions,
+                }
+            ),
+            new_sid,
+        )
 
     async def openapi_spec(_request: Request):
         return JSONResponse(
@@ -1195,7 +1295,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 "openapi": "3.1.0",
                 "info": {
                     "title": "Hotpath Proxy & Control Plane API",
-                    "version": "1.6.0",
+                    "version": "1.7.0",
                     "description": "Drop-in OpenAI & Anthropic JIT compiler proxy with physically isolated specialist cartridges, zero-leakage holdout shadow verification, drift auto-invalidation, and gradual canary rollouts.",
                 },
                 "paths": {
@@ -1220,15 +1320,17 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             }
         )
 
-    async def metrics(_request: Request):
-        text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
+    async def metrics(request: Request):
+        eng, _ = await anyio.to_thread.run_sync(_get_engine, request)
+        text = await anyio.to_thread.run_sync(eng.prometheus_metrics_text)
         return PlainTextResponse(text, media_type="text/plain; version=0.0.4; charset=utf-8")
 
     async def chat_completions(request: Request):
         try:
+            eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
             body = await _read_json_bounded(request)
             req = ChatCompletionRequest.model_validate(body)
-            res = await engine.handle_chat_completion_async(
+            res = await eng.handle_chat_completion_async(
                 req,
                 caller_auth=request.headers.get("authorization", ""),
                 header_workflow=request.headers.get("x-hotpath-workflow", ""),
@@ -1236,8 +1338,8 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             )
             headers = _hotpath_headers(res.get("hotpath", {}))
             if req.stream:
-                return StreamingResponse(_sse_stream(res), media_type="text/event-stream", headers=headers)
-            return JSONResponse(res, headers=headers)
+                return _attach_cookie(StreamingResponse(_sse_stream(res), media_type="text/event-stream", headers=headers), new_sid)
+            return _attach_cookie(JSONResponse(res, headers=headers), new_sid)
         except UpstreamHTTPError as exc:
             return JSONResponse(exc.body, status_code=exc.status_code)
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
@@ -1245,15 +1347,16 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
 
     async def anthropic_messages(request: Request):
         try:
+            eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
             body = await _read_json_bounded(request)
             req = AnthropicMessageRequest.model_validate(body)
-            res = await engine.handle_anthropic_message_async(
+            res = await eng.handle_anthropic_message_async(
                 req,
                 caller_api_key=request.headers.get("x-api-key", ""),
                 header_workflow=request.headers.get("x-hotpath-workflow", ""),
                 http_client=getattr(request.app.state, "http_client", None),
             )
-            return JSONResponse(res, headers=_hotpath_headers(res.get("hotpath", {})))
+            return _attach_cookie(JSONResponse(res, headers=_hotpath_headers(res.get("hotpath", {}))), new_sid)
         except UpstreamHTTPError as exc:
             return JSONResponse(exc.body, status_code=exc.status_code)
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
@@ -1263,32 +1366,35 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
 
         def _build():
-            skills = engine.store.list_skills()
+            skills = eng.store.list_skills()
             return {
-                "version": "1.6.0",
-                "summary": engine.store.summary_metrics(),
-                "workflow_breakdown": engine.store.get_workflow_live_breakdown(),
-                "hotpaths": [h.to_dict() for h in engine.detector.detect()],
+                "version": "1.7.0",
+                "isolated_demo_session": base_engine.config.isolate_demo_sessions,
+                "summary": eng.store.summary_metrics(),
+                "workflow_breakdown": eng.store.get_workflow_live_breakdown(),
+                "hotpaths": [h.to_dict() for h in eng.detector.detect()],
                 "skills": [
                     {
                         **s.to_dict(),
-                        "versions_count": len(engine.store.list_skill_versions(s.skill_id)),
-                        "has_shadow_report": s.skill_id in engine._last_shadow_reports,
+                        "versions_count": len(eng.store.list_skill_versions(s.skill_id)),
+                        "has_shadow_report": s.skill_id in eng._last_shadow_reports,
                     }
                     for s in skills
                 ],
-                "drift_events": [e.to_dict() for e in engine.store.list_drift_events(limit=10)],
-                "recent_traces": [t.to_dict() for t in engine.store.get_traces(limit=30)],
+                "drift_events": [e.to_dict() for e in eng.store.list_drift_events(limit=10)],
+                "recent_traces": [t.to_dict() for t in eng.store.get_traces(limit=30)],
             }
 
-        return JSONResponse(await anyio.to_thread.run_sync(_build))
+        return _attach_cookie(JSONResponse(await anyio.to_thread.run_sync(_build)), new_sid)
 
     async def compile_wf(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         wf_id = request.path_params["workflow_id"]
         name = None
         schema = None
@@ -1298,8 +1404,8 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 req = CompileRequest.model_validate_json(raw)
                 name = req.name
                 schema = req.response_format
-            res = await anyio.to_thread.run_sync(engine.compile_workflow, wf_id, name, schema)
-            return JSONResponse(res)
+            res = await anyio.to_thread.run_sync(eng.compile_workflow, wf_id, name, schema)
+            return _attach_cookie(JSONResponse(res), new_sid)
         except (ValidationError, ValueError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
@@ -1307,11 +1413,12 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
         auto_promote = request.query_params.get("auto_promote", "false").lower() == "true"
         try:
-            rep = await anyio.to_thread.run_sync(engine.run_shadow_test, sid, auto_promote)
-            return JSONResponse(rep)
+            rep = await anyio.to_thread.run_sync(eng.run_shadow_test, sid, auto_promote)
+            return _attach_cookie(JSONResponse(rep), new_sid)
         except KeyError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
         except ValueError as exc:
@@ -1321,12 +1428,13 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
-        if sid in engine._last_shadow_reports:
-            return JSONResponse(engine._last_shadow_reports[sid])
+        if sid in eng._last_shadow_reports:
+            return _attach_cookie(JSONResponse(eng._last_shadow_reports[sid]), new_sid)
         try:
-            rep = await anyio.to_thread.run_sync(engine.run_shadow_test, sid, False)
-            return JSONResponse(rep)
+            rep = await anyio.to_thread.run_sync(eng.run_shadow_test, sid, False)
+            return _attach_cookie(JSONResponse(rep), new_sid)
         except KeyError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
         except ValueError as exc:
@@ -1336,27 +1444,29 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
         try:
             req = StatusUpdateRequest.model_validate(await _read_json_bounded(request))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
-        ok = await anyio.to_thread.run_sync(engine.store.update_skill_status, sid, req.status)
+        ok = await anyio.to_thread.run_sync(eng.store.update_skill_status, sid, req.status)
         if not ok:
             return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
-        return JSONResponse({"skill_id": sid, "status": req.status})
+        return _attach_cookie(JSONResponse({"skill_id": sid, "status": req.status}), new_sid)
 
     async def update_guardrails(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
         try:
             req = GuardrailUpdateRequest.model_validate(await _read_json_bounded(request))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         updated = await anyio.to_thread.run_sync(
-            engine.store.update_skill_guardrails,
+            eng.store.update_skill_guardrails,
             sid,
             req.confidence_threshold,
             req.min_ood_cosine,
@@ -1365,21 +1475,23 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         )
         if not updated:
             return JSONResponse({"detail": f"Skill {sid} not found"}, status_code=404)
-        engine._last_shadow_reports.pop(sid, None)
-        return JSONResponse(updated.to_dict())
+        eng._last_shadow_reports.pop(sid, None)
+        return _attach_cookie(JSONResponse(updated.to_dict()), new_sid)
 
     async def list_versions(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
-        vers = await anyio.to_thread.run_sync(engine.store.list_skill_versions, sid)
-        return JSONResponse({"skill_id": sid, "versions": [v.to_dict() for v in vers]})
+        vers = await anyio.to_thread.run_sync(eng.store.list_skill_versions, sid)
+        return _attach_cookie(JSONResponse({"skill_id": sid, "versions": [v.to_dict() for v in vers]}), new_sid)
 
     async def rollback_version(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
         target_v = None
         try:
@@ -1387,8 +1499,8 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             if raw:
                 req = RollbackRequest.model_validate_json(raw)
                 target_v = req.version
-            res = await anyio.to_thread.run_sync(engine.rollback_skill, sid, target_v)
-            return JSONResponse(res)
+            res = await anyio.to_thread.run_sync(eng.rollback_skill, sid, target_v)
+            return _attach_cookie(JSONResponse(res), new_sid)
         except KeyError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
         except (ValidationError, ValueError) as exc:
@@ -1398,20 +1510,21 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         try:
             req = PlaygroundRequest.model_validate(await _read_json_bounded(request))
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
         def _run():
-            all_skills = {s.skill_id: s for s in engine.store.list_skills()}
+            all_skills = {s.skill_id: s for s in eng.store.list_skills()}
             allowed = {sid for sid, s in all_skills.items() if s.status in ("live", "shadow")}
-            decision = engine.bouncer.route(
+            decision = eng.bouncer.route(
                 system_prompt=req.system_prompt,
                 user_input=req.user_input,
                 workflow_id=req.workflow_id,
                 allowed_skill_ids=allowed,
-                skill_thresholds=engine._skill_threshold_map(all_skills),
+                skill_thresholds=eng._skill_threshold_map(all_skills),
             )
             out = decision.to_dict()
             out["wire_headers"] = {
@@ -1420,7 +1533,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 "X-Hotpath-Confidence": str(decision.specialist_confidence),
             }
             if req.json_mode and decision.action == "serve_specialist" and decision.output:
-                ext = engine.assembler.assemble(
+                ext = eng.assembler.assemble(
                     queue_label=decision.output,
                     confidence=decision.specialist_confidence,
                     user_input=req.user_input,
@@ -1434,7 +1547,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                     out["output"] = ext.json_text
             return out
 
-        return JSONResponse(await anyio.to_thread.run_sync(_run))
+        return _attach_cookie(JSONResponse(await anyio.to_thread.run_sync(_run)), new_sid)
 
     async def simulate_drift(request: Request):
         denied = _require_admin(request)
@@ -1442,9 +1555,10 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return denied
         if not engine.config.allow_demo_endpoints:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         frt = WORKLOADS["freight_router"]
         edited_prompt = frt.system_prompt + " Also classify customs brokerage holds as CUSTOMS_HOLD."
-        res = await engine.handle_chat_completion_async(
+        res = await eng.handle_chat_completion_async(
             ChatCompletionRequest(
                 model=frt.frontier_model,
                 messages=[
@@ -1455,7 +1569,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 hotpath_mock_frontier_output="CUSTOMS_HOLD",
             )
         )
-        return JSONResponse(res)
+        return _attach_cookie(JSONResponse(res), new_sid)
 
     async def demo_bootstrap(request: Request):
         denied = _require_admin(request)
@@ -1463,8 +1577,9 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return denied
         if not engine.config.allow_demo_endpoints:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
-        res = await anyio.to_thread.run_sync(engine.bootstrap_live_demo)
-        return JSONResponse(res)
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
+        res = await anyio.to_thread.run_sync(eng.bootstrap_live_demo)
+        return _attach_cookie(JSONResponse(res), new_sid)
 
     async def test_alert_webhook(request: Request):
         denied = _require_admin(request)
@@ -1500,18 +1615,20 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         try:
             raw = await request.body()
             req = PruneTracesRequest.model_validate_json(raw) if raw else PruneTracesRequest()
         except (ValidationError, ValueError, json.JSONDecodeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
-        deleted = await anyio.to_thread.run_sync(engine.store.prune_traces, req.older_than_days, req.keep_min)
-        return JSONResponse({"status": "pruned", "deleted_traces": deleted, "older_than_days": req.older_than_days})
+        deleted = await anyio.to_thread.run_sync(eng.store.prune_traces, req.older_than_days, req.keep_min)
+        return _attach_cookie(JSONResponse({"status": "pruned", "deleted_traces": deleted, "older_than_days": req.older_than_days}), new_sid)
 
     async def export_traces(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         fmt = request.query_params.get("format", "jsonl").lower()
         if fmt not in ("jsonl", "csv"):
             return JSONResponse({"detail": "format must be 'jsonl' or 'csv'"}, status_code=400)
@@ -1522,7 +1639,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         wf_id = request.query_params.get("workflow_id") or None
 
         def _build_export():
-            traces = engine.store.get_traces(workflow_id=wf_id, limit=limit)
+            traces = eng.store.get_traces(workflow_id=wf_id, limit=limit)
             if fmt == "csv":
                 buf = io.StringIO()
                 fields = [
@@ -1545,23 +1662,30 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"), "application/x-ndjson; charset=utf-8", "hotpath_traces.jsonl"
 
         data, mime, fname = await anyio.to_thread.run_sync(_build_export)
-        return Response(
-            content=data,
-            media_type=mime,
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        return _attach_cookie(
+            Response(
+                content=data,
+                media_type=mime,
+                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            ),
+            new_sid,
         )
 
     async def export_skill(request: Request):
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         sid = request.path_params["skill_id"]
         try:
-            payload, fname = await anyio.to_thread.run_sync(engine.export_skill_bundle, sid)
-            return Response(
-                content=payload,
-                media_type="application/zip",
-                headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            payload, fname = await anyio.to_thread.run_sync(eng.export_skill_bundle, sid)
+            return _attach_cookie(
+                Response(
+                    content=payload,
+                    media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+                ),
+                new_sid,
             )
         except KeyError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=404)
@@ -1572,12 +1696,13 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         denied = _require_admin(request)
         if denied:
             return denied
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         raw = await request.body()
         if not raw:
             return JSONResponse({"detail": "Empty upload body"}, status_code=400)
         try:
-            res = await anyio.to_thread.run_sync(engine.import_skill_bundle, raw)
-            return JSONResponse(res)
+            res = await anyio.to_thread.run_sync(eng.import_skill_bundle, raw)
+            return _attach_cookie(JSONResponse(res), new_sid)
         except (ValueError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
@@ -1587,6 +1712,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return denied
         if not engine.config.allow_demo_endpoints:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
         seed = int(time.time() * 1000) % 100_000
         rng = random.Random(seed)
         keys = list(WORKLOADS.keys())
@@ -1605,7 +1731,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 pick = rng.randrange(len(xs))
                 prompt_text = xs[pick]
                 mock_out = ys[pick]
-            res = await engine.handle_chat_completion_async(
+            res = await eng.handle_chat_completion_async(
                 ChatCompletionRequest(
                     model=spec.frontier_model,
                     messages=[
@@ -1621,14 +1747,17 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 served_spec += 1
             else:
                 escalated += 1
-        return JSONResponse(
-            {
-                "status": "streamed",
-                "calls_sent": 20,
-                "specialist_hits": served_spec,
-                "escalations": escalated,
-                "summary": await anyio.to_thread.run_sync(engine.store.summary_metrics),
-            }
+        return _attach_cookie(
+            JSONResponse(
+                {
+                    "status": "streamed",
+                    "calls_sent": 20,
+                    "specialist_hits": served_spec,
+                    "escalations": escalated,
+                    "summary": await anyio.to_thread.run_sync(eng.store.summary_metrics),
+                }
+            ),
+            new_sid,
         )
 
     async def demo_reset(request: Request):
@@ -1637,14 +1766,15 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return denied
         if not engine.config.allow_demo_endpoints:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
+        eng, new_sid = await anyio.to_thread.run_sync(_get_engine, request)
 
         def _reset():
-            engine.store.clear_all(artifacts_dir=engine.config.artifacts_dir)
-            engine.bouncer = ContinualBouncer(engine.config)
-            engine._last_shadow_reports.clear()
+            eng.store.clear_all(artifacts_dir=eng.config.artifacts_dir)
+            eng.bouncer = ContinualBouncer(eng.config)
+            eng._last_shadow_reports.clear()
 
         await anyio.to_thread.run_sync(_reset)
-        return JSONResponse({"status": "reset"})
+        return _attach_cookie(JSONResponse({"status": "reset"}), new_sid)
 
     async def audit_sample(request: Request):
         key = request.path_params["key"]

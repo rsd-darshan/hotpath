@@ -616,3 +616,29 @@ def test_v13_universal_log_parser_and_trace_pruning(tmp_path: Path):
     assert r_go.status_code == 200
     assert r_go.json()["skill"]["name"] == "CI Support Skill"
     assert r_go.json()["sha256_verified"] is True
+
+
+def test_v17_multi_visitor_public_demo_session_isolation(tmp_path: Path):
+    cfg = HotpathConfig(data_dir=tmp_path / "public_demo", isolate_demo_sessions=True)
+    app = create_app(cfg)
+    # Pre-bootstrap base template once (simulating `--demo` on Render / Fly / HF Spaces)
+    app.state.engine.bootstrap_live_demo()
+
+    visitor_a = TestClient(app)
+    visitor_b = TestClient(app)
+
+    # Both visitors see 3 pristine live skills initially
+    dash_a0 = visitor_a.get("/api/dashboard").json()
+    dash_b0 = visitor_b.get("/api/dashboard").json()
+    assert len(dash_a0["skills"]) == 3
+    assert len(dash_b0["skills"]) == 3
+
+    # Visitor A clicks Reset -> Visitor A has 0 skills, Visitor B STILL has all 3 live skills!
+    assert visitor_a.post("/api/demo/reset").status_code == 200
+    assert len(visitor_a.get("/api/dashboard").json()["skills"]) == 0
+    assert len(visitor_b.get("/api/dashboard").json()["skills"]) == 3
+
+    # Visitor B triggers Prompt Drift -> Visitor B sees drift alert, Visitor A remains cleanly reset!
+    assert visitor_b.post("/api/demo/drift").status_code == 200
+    assert visitor_b.get("/api/dashboard").json()["summary"]["open_drift_alerts"] >= 1
+    assert visitor_a.get("/api/dashboard").json()["summary"]["open_drift_alerts"] == 0

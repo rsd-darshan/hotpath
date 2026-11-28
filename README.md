@@ -12,6 +12,10 @@ Stop paying a frontier model (GPT-4o / Claude Sonnet) for repetitive, narrow age
 Point your existing OpenAI client at Hotpath (`base_url="http://localhost:8000/v1"`). Hotpath watches live traffic, spots repetitive high-spend workflows, compiles each one into a **physically isolated ~1.1 MB specialist cartridge**, shadow-tests it before going live, and **escalates safely back to GPT/Claude** whenever a weird or out-of-distribution input appears.
 
 <p align="center">
+  <img src="assets/hotpath_preview.gif" width="95%" alt="Hotpath v1.7 Live Control Plane, Smart Bouncer, Canary Cartridges & Banking77 Shadow Audit Studio" />
+</p>
+
+<p align="center">
   <img src="benchmarks/results/hotpath_benchmark.png" width="95%" alt="Hotpath Reproducible Benchmark Results" />
 </p>
 
@@ -67,12 +71,12 @@ Evaluated on strictly unseen test phrasings across 3 enterprise agent workloads 
   - **Hotpath Clamped Decoupled Post-Step Fisher:** **`63.87 ± 2.21%` avg acc** · **`72.40%` Task-1 retention (+28.4 pp)** · **`3.20 ± 2.80%` forgetting (8x less forgetting)**
 
 - **HTTP Concurrency Stress Test (`benchmarks/stress_test.py`):** **400/400 (100%)** concurrent requests under 8 threads with full SQLite trace logging → **114.2 RPS**, **59.0 ms** full HTTP p50 on a single laptop CPU.
-- **Production Hardening & Interactive Control Plane (v1.1):**
-  - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, raw `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, JSONL/CSV trace export (`/api/traces/export`), and Prometheus `/metrics`
-  - **Portable Signed Cartridges & Security:** Export/import SHA-256 verified `.hotpath.zip` bundles (`hotpath verify-bundle` CLI, `weights_only=True` tensors + `.meta.json`), optional `HOTPATH_ADMIN_TOKEN` Bearer auth (`hmac.compare_digest`), SSRF-safe Slack/webhook drift alerts (`HOTPATH_DRIFT_WEBHOOK_URL`), security response headers + `HOTPATH_CORS_ORIGINS` middleware, SQLite WAL + thread-safe locking, `hotpath doctor` / `hotpath bench` CLIs, and zero-XSS delegated UI
-  - **Gradual Canary Rollout & Zero-Leakage Observability:** Per-skill **Canary Rollout (`10% → 25% → 50% → 100%`)** with continuous shadow sampling on Frontier holdbacks, strictly held-out shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, **Monotonic Versioned 1-Click Rollback**, and **Live 20-Call Traffic Simulator**
-  - **Browser Shadow Audit Studio + Client-Side PII Redactor + Real Banking77:** Load **320 real human Banking77 queries** in 1 click (or upload your own JSONL/CSV with **1-click local browser PII redaction**), drag the live **Confidence Threshold Pareto Slider (`0.50 → 0.98`)**, and download a standalone executive HTML report with Pareto tradeoff table, color-coded confusion matrix, per-class recall, and disagreement audit
-  - **6-Step Interactive Guided Tour**, auto-detected Hotpaths panel, live SVG telemetry charts, filterable Trace Inspector showing real specialist outputs, PEFT LoRA backend (`hotpath/lora_backend.py`), and 1-click Docker / Render / Fly.io / Hugging Face Spaces deployment.
+- **Production Hardening & Interactive Control Plane (v1.7):**
+  - **Drop-In OpenAI + Real Anthropic Proxy:** Async non-blocking `/v1/chat/completions` (`stream=True` SSE, `response_format`, raw `tools`/multimodal pass-through), real upstream `/v1/messages` (Anthropic), caller key forwarding, standard `X-Hotpath-*` headers, JSONL/CSV trace export (`/api/traces/export`), OpenAPI 3.1 (`/api/openapi.json`), and Prometheus `/metrics`
+  - **Portable Signed Cartridges & Security:** Export/import SHA-256 verified `.hotpath.zip` bundles (`hotpath compile`, `hotpath verify-bundle`, `weights_only=True` tensors + `.meta.json`), optional `HOTPATH_ADMIN_TOKEN` Bearer auth (`hmac.compare_digest`), SSRF-safe Slack/webhook drift alerts (`HOTPATH_DRIFT_WEBHOOK_URL`), security response headers + `HOTPATH_CORS_ORIGINS` middleware, SQLite WAL + thread-safe locking + trace retention pruning (`hotpath prune`), `hotpath doctor` / `hotpath bench` CLIs, and zero-XSS delegated UI
+  - **Gradual Canary Rollout & Live Telemetry:** Per-skill **Canary Rollout (`10% → 25% → 50% → 100%`)** with continuous shadow sampling on Frontier holdbacks, **Per-Workflow Live Savings Breakdown**, **Playground Side-by-Side Latency Race + Top-3 Calibrated Class Probabilities**, strictly held-out shadow verification, interactive **Confusion Matrix & Disagreement Inspector**, **Per-Skill Confidence Sliders**, **High-Risk "Always-Escalate" Label Pins**, **Monotonic Versioned 1-Click Rollback**, and **Live 20-Call Traffic Simulator**
+  - **Browser Shadow Audit Studio + Client-Side PII Redactor + Real Banking77:** Load **320 real human Banking77 queries** in 1 click (or upload your own JSONL/CSV — plain, OpenAI `messages`, Helicone, or LangSmith — with **1-click local browser PII redaction**), drag the live **Confidence Threshold Pareto Slider (`0.50 → 0.98`)**, and download a standalone executive HTML report with Pareto tradeoff table, color-coded confusion matrix, per-class recall, and disagreement audit
+  - **Multi-Visitor Public Demo Isolation (`HOTPATH_PUBLIC_DEMO_ISOLATION=1`):** Cookie-scoped per-visitor LRU sandboxes cloned in ~15ms so concurrent visitors on Render, Fly.io, or Hugging Face Spaces can click Reset, Simulate Drift, or toggle Canaries without colliding with each other, plus a **6-Step Interactive Guided Tour**, PEFT LoRA backend (`hotpath/lora_backend.py`), and Kubernetes / Docker / Grafana deployment kits.
 
 Reproduce everything locally in ~25 seconds:
 

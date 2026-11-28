@@ -9,6 +9,8 @@ services:
         value: "1"
       - key: HOTPATH_AUTO_DEMO
         value: "1"
+      - key: HOTPATH_PUBLIC_DEMO_ISOLATION
+        value: "1"
       - key: HOTPATH_ALLOW_MOCK
         value: "1"
       - key: HOTPATH_DATA_DIR

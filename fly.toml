@@ -7,6 +7,7 @@ primary_region = "iad"
 [env]
   HOTPATH_DEMO_MODE = "1"
   HOTPATH_AUTO_DEMO = "1"
+  HOTPATH_PUBLIC_DEMO_ISOLATION = "1"
   HOTPATH_ALLOW_MOCK = "1"
   HOTPATH_DATA_DIR = "/tmp/hotpath_data"
 

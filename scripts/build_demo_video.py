@@ -232,6 +232,56 @@ def main() -> None:
         total_s = sum(d for _, d in slides)
         print(f"Built {out_mp4} ({out_mp4.stat().st_size / 1024:.1f} KB, {total_s:.1f}s, {len(slides)} scenes)")
 
+        # Also build a crisp, fast-loading 960px looping README hero GIF from the 4 framed dashboard slides
+        gif_frames = [
+            td_p / "01_frame.png",
+            td_p / "02_frame.png",
+            td_p / "03_frame.png",
+            td_p / "04_frame.png",
+        ]
+        existing_gif = [p for p in gif_frames if p.exists()]
+        if existing_gif:
+            gif_out = ROOT / "assets" / "hotpath_preview.gif"
+            gif_list = td_p / "gif_list.txt"
+            lines = []
+            for p in existing_gif:
+                lines.append(f"file '{p}'")
+                lines.append("duration 1.8")
+            lines.append(f"file '{existing_gif[-1]}'")
+            gif_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            palette = td_p / "palette.png"
+            subprocess.run(
+                [
+                    "/usr/local/bin/ffmpeg",
+                    "-y",
+                    "-f", "concat",
+                    "-safe", "0",
+                    "-i", str(gif_list),
+                    "-vf", "fps=4,scale=960:-1:flags=lanczos,palettegen=max_colors=128",
+                    str(palette),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                [
+                    "/usr/local/bin/ffmpeg",
+                    "-y",
+                    "-f", "concat",
+                    "-safe", "0",
+                    "-i", str(gif_list),
+                    "-i", str(palette),
+                    "-lavfi", "fps=4,scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=3",
+                    "-loop", "0",
+                    str(gif_out),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            print(f"Built {gif_out} ({gif_out.stat().st_size / 1024:.1f} KB, {len(existing_gif)} frames)")
+
 
 if __name__ == "__main__":
     main()

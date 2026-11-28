@@ -60,6 +60,8 @@ class HotpathConfig:
     drift_webhook_url: str = field(default_factory=lambda: os.environ.get("HOTPATH_DRIFT_WEBHOOK_URL", ""))
     allow_mock_frontier: bool = field(default_factory=lambda: _env_bool("HOTPATH_ALLOW_MOCK", True))
     allow_demo_endpoints: bool = field(default_factory=lambda: _env_bool("HOTPATH_DEMO_MODE", True))
+    isolate_demo_sessions: bool = field(default_factory=lambda: _env_bool("HOTPATH_PUBLIC_DEMO_ISOLATION", False))
+    max_demo_sessions: int = 24
     allow_server_key_fallback: bool = field(default_factory=lambda: _env_bool("HOTPATH_SERVER_KEY_FALLBACK", False))
     max_request_bytes: int = 4_000_000
 
