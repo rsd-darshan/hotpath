@@ -689,6 +689,26 @@ class TraceStore:
         d["open_drift_alerts"] = int(drift_count)
         return d
 
+    def prune_traces(self, older_than_days: float = 30.0, keep_min: int = 200) -> int:
+        """Delete traces older than `older_than_days` (preserving the newest `keep_min` rows) and checkpoint WAL."""
+        cutoff = time.time() - (max(float(older_than_days), 0.0) * 86400.0)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                DELETE FROM traces
+                WHERE timestamp < ?
+                  AND id NOT IN (SELECT id FROM traces ORDER BY id DESC LIMIT ?)
+                """,
+                (cutoff, max(int(keep_min), 0)),
+            )
+            deleted = int(cur.rowcount or 0)
+            conn.commit()
+            try:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            except sqlite3.OperationalError:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            return deleted
+
     def clear_all(self, artifacts_dir: Optional[Path] = None) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(

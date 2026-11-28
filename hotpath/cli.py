@@ -13,6 +13,7 @@ from typing import Dict, List, Tuple
 from .audit_html import write_shadow_audit_html
 from .compiler import SkillCompiler
 from .config import HotpathConfig
+from .log_parser import parse_audit_logs
 from .shadow import ShadowEvaluator
 
 
@@ -77,18 +78,11 @@ def cmd_audit(args: argparse.Namespace) -> None:
         print(f"Error: file not found: {path}", file=sys.stderr)
         sys.exit(1)
 
-    inputs: List[str] = []
-    outputs: List[str] = []
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
-        inputs.append(str(row["input"]))
-        outputs.append(str(row["output"]))
+    fmt = "csv" if path.suffix.lower() == ".csv" else "jsonl"
+    inputs, outputs, detected_fmt = parse_audit_logs(path.read_text(encoding="utf-8"), fmt=fmt, max_rows=20000)
 
     if len(inputs) < 20:
-        print("Need at least 20 anonymized traces in JSONL ({'input': ..., 'output': ...}).")
+        print(f"Need at least 20 anonymized traces ({detected_fmt}: found {len(inputs)}).")
         sys.exit(1)
 
     tr_x, tr_y, ev_x, ev_y = deduplicated_stratified_split(inputs, outputs, train_ratio=0.75, seed=42)
@@ -296,6 +290,16 @@ def cmd_bench(_args: argparse.Namespace) -> None:
         print(f"  - OOD + Multilingual Safe Escalation : {esc}/{len(all_ood)} ({esc / len(all_ood) * 100:.1f}%)")
 
 
+def cmd_prune(args: argparse.Namespace) -> None:
+    """Prune old SQLite traces and compact the WAL file for long-running VPC deployments."""
+    from .store import TraceStore
+
+    cfg = HotpathConfig(data_dir=Path(args.data_dir))
+    store = TraceStore(cfg.db_path)
+    deleted = store.prune_traces(older_than_days=args.days, keep_min=args.keep_min)
+    print(f"[hotpath] Pruned {deleted} traces older than {args.days} days (kept >= {args.keep_min} newest) and checkpointed WAL.")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="hotpath", description="Hotpath JIT compiler for AI agents")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -328,6 +332,12 @@ def main() -> None:
 
     b = sub.add_parser("bench", help="Run a fast 5-second local CPU benchmark (parity, speedup, OOD + multilingual safety)")
     b.set_defaults(func=cmd_bench)
+
+    pr = sub.add_parser("prune", help="Prune old traces from SQLite and checkpoint WAL")
+    pr.add_argument("--data-dir", default=os.environ.get("HOTPATH_DATA_DIR", "hotpath_data"))
+    pr.add_argument("--days", type=float, default=30.0, help="Delete traces older than N days")
+    pr.add_argument("--keep-min", type=int, default=200, help="Always retain at least N newest traces")
+    pr.set_defaults(func=cmd_prune)
 
     args = p.parse_args()
     args.func(args)

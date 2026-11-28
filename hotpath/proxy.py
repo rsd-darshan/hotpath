@@ -46,6 +46,7 @@ from .config import HotpathConfig
 from .detector import HotpathDetector
 from .drift import DriftDetector, hash_prompt, hash_schema
 from .extractor import StructuredOutputAssembler
+from .log_parser import parse_audit_logs
 from .router import ContinualBouncer
 from .shadow import ShadowEvaluator
 from .store import SkillRecord, TraceRecord, TraceStore, compute_workflow_signature
@@ -108,6 +109,11 @@ class RollbackRequest(BaseModel):
 
 class AlertTestRequest(BaseModel):
     webhook_url: Optional[str] = None
+
+
+class PruneTracesRequest(BaseModel):
+    older_than_days: float = Field(default=30.0, ge=0.0, le=3650.0)
+    keep_min: int = Field(default=200, ge=0, le=50_000)
 
 
 class PlaygroundRequest(BaseModel):
@@ -1181,7 +1187,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.2.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.3.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1230,7 +1236,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "1.2.0",
+                "version": "1.3.0",
                 "summary": engine.store.summary_metrics(),
                 "workflow_breakdown": engine.store.get_workflow_live_breakdown(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
@@ -1459,6 +1465,18 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         )
         return JSONResponse({"delivered": ok, "detail": detail}, status_code=200 if ok else 400)
 
+    async def prune_traces(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        try:
+            raw = await request.body()
+            req = PruneTracesRequest.model_validate_json(raw) if raw else PruneTracesRequest()
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        deleted = await anyio.to_thread.run_sync(engine.store.prune_traces, req.older_than_days, req.keep_min)
+        return JSONResponse({"status": "pruned", "deleted_traces": deleted, "older_than_days": req.older_than_days})
+
     async def export_traces(request: Request):
         denied = _require_admin(request)
         if denied:
@@ -1631,30 +1649,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 
         def _execute_audit():
-            inputs: List[str] = []
-            outputs: List[str] = []
-            if req.format == "csv":
-                reader = csv.DictReader(io.StringIO(req.content))
-                for row in reader:
-                    inp = row.get("input") or row.get("text") or row.get("prompt") or ""
-                    out = row.get("output") or row.get("label") or row.get("response") or ""
-                    if inp.strip() and out.strip():
-                        inputs.append(inp.strip())
-                        outputs.append(out.strip())
-            else:
-                for line in req.content.splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    row = json.loads(line)
-                    inp = str(row.get("input") or row.get("text") or row.get("prompt") or "").strip()
-                    out = str(row.get("output") or row.get("label") or row.get("response") or "").strip()
-                    if inp and out:
-                        inputs.append(inp)
-                        outputs.append(out)
-
-            inputs = inputs[:4000]
-            outputs = outputs[:4000]
+            inputs, outputs, detected_fmt = parse_audit_logs(req.content, fmt=req.format, max_rows=4000)
             if len(inputs) < 20:
                 raise ValueError(
                     f"Need at least 20 valid (input, output) rows to run a Shadow Audit (found {len(inputs)})."
@@ -1693,6 +1688,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 )
                 return {
                     "workflow_name": req.name,
+                    "detected_format": detected_fmt,
                     "rows_parsed": len(inputs),
                     "diversity": div.to_dict(),
                     "shadow": rep.to_dict(),
@@ -1722,6 +1718,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         Route("/v1/messages", anthropic_messages, methods=["POST"]),
         Route("/api/dashboard", dashboard, methods=["GET"]),
         Route("/api/alerts/test", test_alert_webhook, methods=["POST"]),
+        Route("/api/traces/prune", prune_traces, methods=["POST"]),
         Route("/api/traces/export", export_traces, methods=["GET"]),
         Route("/api/compile/{workflow_id}", compile_wf, methods=["POST"]),
         Route("/api/skills/{skill_id}/shadow", shadow_eval, methods=["POST"]),

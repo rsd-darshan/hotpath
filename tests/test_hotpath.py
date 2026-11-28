@@ -534,3 +534,51 @@ def test_v11_ssrf_webhook_guard_and_multilingual_ood(tmp_path: Path):
     for prompt in multilingual_ood:
         dec = bouncer.route(spec.system_prompt, prompt)
         assert dec.action != "serve_specialist", f"Multilingual OOD prompt should escalate: {prompt}"
+
+
+def test_v13_universal_log_parser_and_trace_pruning(tmp_path: Path):
+    from hotpath.log_parser import parse_audit_logs
+
+    # 1. OpenAI Chat/Fine-Tuning `messages` JSONL
+    xs, ys = generate_dataset("support_triage", n_per_class=8, seed=19)
+    oai_lines = [
+        json.dumps({"messages": [{"role": "user", "content": x}, {"role": "assistant", "content": y}]})
+        for x, y in zip(xs, ys)
+    ]
+    in1, out1, fmt1 = parse_audit_logs("\n".join(oai_lines), fmt="jsonl")
+    assert fmt1 == "openai_chat_jsonl"
+    assert len(in1) == len(xs) and out1[0] == ys[0]
+
+    # 2. LangSmith `inputs`/`outputs` JSONL
+    ls_lines = [json.dumps({"inputs": {"input": x}, "outputs": {"output": y}}) for x, y in zip(xs[:10], ys[:10])]
+    in2, out2, fmt2 = parse_audit_logs("\n".join(ls_lines), fmt="jsonl")
+    assert fmt2 == "langsmith_jsonl"
+    assert len(in2) == 10
+
+    # 3. OpenAI/Helicone `request`/`response` JSONL
+    hel_lines = [
+        json.dumps({
+            "request": {"messages": [{"role": "user", "content": x}]},
+            "response": {"choices": [{"message": {"role": "assistant", "content": y}}]},
+        })
+        for x, y in zip(xs[:10], ys[:10])
+    ]
+    in3, out3, fmt3 = parse_audit_logs("\n".join(hel_lines), fmt="jsonl")
+    assert fmt3 == "openai_proxy_jsonl"
+    assert len(in3) == 10
+
+    # 4. End-to-end Browser Audit with OpenAI `messages` JSONL + Trace Pruning endpoint
+    app = create_app(HotpathConfig(data_dir=tmp_path / "prune_db"))
+    client = TestClient(app)
+    r_aud = client.post(
+        "/api/audit/run",
+        json={"name": "OpenAI Native Export", "format": "jsonl", "content": "\n".join(oai_lines)},
+    )
+    assert r_aud.status_code == 200
+    assert r_aud.json()["detected_format"] == "openai_chat_jsonl"
+
+    client.post("/api/demo/bootstrap")
+    r_pr = client.post("/api/traces/prune", json={"older_than_days": 0.0, "keep_min": 50})
+    assert r_pr.status_code == 200
+    assert r_pr.json()["deleted_traces"] > 0
+    assert client.get("/api/dashboard").json()["summary"]["total_requests"] == 50

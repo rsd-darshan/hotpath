@@ -2,6 +2,11 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.3.0] - 2026-11-27
+### Added
+- **Universal Log Format Auto-Parser (`hotpath/log_parser.py`)**: Browser Shadow Audit Studio & `hotpath audit` CLI now auto-detect and parse plain `input/output` JSONL/CSV, OpenAI Chat/Fine-Tuning `{"messages": [...]}` JSONL, OpenAI/Helicone `{"request": ..., "response": ...}` logs, and LangSmith `{"inputs": ..., "outputs": ...}` exports with zero reformatting.
+- **SQLite Trace Retention & Pruning**: Added `hotpath prune --days 30` CLI and admin-protected `POST /api/traces/prune` endpoint with automatic `PRAGMA wal_checkpoint(TRUNCATE)`.
+
 ## [1.2.0] - 2026-11-27
 ### Added
 - **Per-Workflow Live Cost & Speed Breakdown Table**: Live Telemetry section now breaks down every compiled workflow's post-compile calls, offload %, safe escalations, average mini-brain ms, and live cost savings side-by-side.
