@@ -1,4 +1,5 @@
 let _lastTraces = [];
+let _traceFilter = "all";
 let _lastAuditData = null;
 let _lastAuditHtml = "";
 let _lastAuditName = "hotpath_shadow_audit.html";
@@ -392,11 +393,19 @@ function renderSkills(skills) {
 
 function renderTraces(traces) {
   const tbody = document.getElementById("traces-body");
-  if (!traces.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="empty">No traces recorded yet.</td></tr>`;
+  const filtered = traces
+    .map((t, origIdx) => ({ t, origIdx }))
+    .filter(({ t }) => {
+      if (_traceFilter === "specialist") return t.served_by.startsWith("skill:");
+      if (_traceFilter === "escalated") return t.served_by === "escalated_to_frontier";
+      if (_traceFilter === "drift") return t.served_by === "drift_fallback";
+      return true;
+    });
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">No matching traces for filter '${escapeHtml(_traceFilter)}'.</td></tr>`;
     return;
   }
-  tbody.innerHTML = traces.slice(0, 18).map((t, idx) => {
+  tbody.innerHTML = filtered.slice(0, 18).map(({ t, origIdx }) => {
     let badge = `<span class="badge badge-frontier">frontier</span>`;
     if (t.served_by.startsWith("skill:")) {
       badge = `<span class="badge badge-live">${escapeHtml(t.served_by)}</span>`;
@@ -408,7 +417,7 @@ function renderTraces(traces) {
     const out = t.specialist_output || t.frontier_output || "—";
     const conf = t.confidence != null ? `${(t.confidence * 100).toFixed(1)}%` : "—";
     return `
-      <tr data-action="inspect-trace" data-idx="${idx}">
+      <tr data-action="inspect-trace" data-idx="${origIdx}">
         <td>${badge}</td>
         <td class="trunc" title="${escapeHtml(t.user_input)}">${escapeHtml(t.user_input)}</td>
         <td class="mono trunc" title="${escapeHtml(out)}">${escapeHtml(out)}</td>
@@ -531,6 +540,12 @@ async function runPlayground() {
       ? (d.structured_json ? JSON.stringify(d.structured_json, null, 2) : d.output)
       : "Handed back to GPT/Claude — specialist refused to guess";
 
+    const wireHdrs = d.wire_headers
+      ? `<div class="mono" style="font-size:11px;color:#7dd3fc;background:#050911;padding:6px 8px;border-radius:6px;">${
+          Object.entries(d.wire_headers).map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`).join("  ·  ")
+        }</div>`
+      : "";
+
     box.innerHTML = `
       <div>${badge}</div>
       <div style="margin-top:8px;">
@@ -547,6 +562,7 @@ async function runPlayground() {
         <div><span>Entropy</span>${d.normalized_entropy.toFixed(3)}</div>
         <div><span>Router Conf</span>${(d.router_confidence * 100).toFixed(1)}%</div>
       </div>
+      ${wireHdrs}
       <div style="font-size:12px;color:var(--muted)">${escapeHtml(d.reason)}</div>
     `;
   } catch (err) {
@@ -911,6 +927,38 @@ document.getElementById("audit-file").addEventListener("change", async (e) => {
   document.getElementById("audit-format").value = file.name.toLowerCase().endsWith(".csv") ? "csv" : "jsonl";
   showToast(`Loaded ${file.name} — click Run Instant Shadow Audit!`);
 });
+
+async function downloadTracesExport(fmt) {
+  try {
+    const headers = {};
+    try {
+      const tok = sessionStorage.getItem("hotpath_admin_token");
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+    } catch (_) {}
+    const res = await fetch(`/api/traces/export?format=${fmt}&limit=1000`, { headers });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `hotpath_traces.${fmt}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported audit trail as hotpath_traces.${fmt}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+document.querySelectorAll(".trace-filter").forEach((b) => {
+  b.addEventListener("click", () => {
+    _traceFilter = b.dataset.filter;
+    document.querySelectorAll(".trace-filter").forEach((x) => x.classList.toggle("active", x === b));
+    renderTraces(_lastTraces);
+  });
+});
+document.getElementById("btn-export-jsonl").addEventListener("click", () => downloadTracesExport("jsonl"));
+document.getElementById("btn-export-csv").addEventListener("click", () => downloadTracesExport("csv"));
 
 ["roi-calls", "roi-pct", "roi-model"].forEach((id) => {
   document.getElementById(id).addEventListener("input", updateROI);

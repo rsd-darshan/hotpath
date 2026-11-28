@@ -187,9 +187,9 @@ def main() -> None:
             ),
             (
                 shots_dir / "04_audit_studio.png",
-                "STEP 4 · SHADOW AUDIT",
-                "Drop Your Own Logs -> Live Pareto Slider in 3 Seconds",
-                "Upload anonymized JSONL/CSV logs, tune the confidence threshold slider live, and export an executive HTML report.",
+                "STEP 4 · REAL HUMAN LOGS",
+                "1-Click Real Banking77 Shadow Audit (98.0% Parity, 1.18ms)",
+                "Test real human queries or upload your own JSONL/CSV, slide the Pareto threshold live, and export executive HTML.",
                 6.5,
             ),
             (

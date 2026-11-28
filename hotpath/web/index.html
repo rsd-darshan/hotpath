@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hotpath v0.7 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <title>Hotpath v0.8 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
       <div class="brand">
         <div class="logo-badge">HP</div>
         <div>
-          <h1>Hotpath <span class="ver-tag">v0.7</span></h1>
+          <h1>Hotpath <span class="ver-tag">v0.8</span></h1>
           <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages) · Prometheus (/metrics)</div>
         </div>
       </div>
@@ -231,7 +231,15 @@
       <div class="section-head">
         <div>
           <h3>Recent Live Traffic &amp; Routing Decisions</h3>
-          <div class="sub">Shows actual predicted specialist &amp; frontier outputs. Click any row to open the Trace Inspector.</div>
+          <div class="sub">Shows actual predicted specialist &amp; frontier outputs. Filter by route type, inspect any row, or export audit trails.</div>
+        </div>
+        <div class="actions">
+          <button class="btn-sm trace-filter active" data-filter="all">All</button>
+          <button class="btn-sm trace-filter" data-filter="specialist">Mini-Brain</button>
+          <button class="btn-sm trace-filter" data-filter="escalated">Escalations</button>
+          <button class="btn-sm trace-filter" data-filter="drift">Drift</button>
+          <button class="btn-sm" id="btn-export-jsonl">Export JSONL</button>
+          <button class="btn-sm" id="btn-export-csv">Export CSV</button>
         </div>
       </div>
       <div style="overflow-x:auto;">

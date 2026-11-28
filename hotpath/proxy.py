@@ -1140,7 +1140,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.7.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.8.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1189,7 +1189,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.7.0",
+                "version": "0.8.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1335,6 +1335,11 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
                 skill_thresholds=engine._skill_threshold_map(all_skills),
             )
             out = decision.to_dict()
+            out["wire_headers"] = {
+                "X-Hotpath-Served-By": f"skill:{decision.skill_id}" if decision.action == "serve_specialist" else "escalated_to_frontier",
+                "X-Hotpath-Latency-Ms": str(decision.latency_ms),
+                "X-Hotpath-Confidence": str(decision.specialist_confidence),
+            }
             if req.json_mode and decision.action == "serve_specialist" and decision.output:
                 ext = engine.assembler.assemble(
                     queue_label=decision.output,
@@ -1381,6 +1386,44 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
             return JSONResponse({"detail": "Demo endpoints disabled (HOTPATH_DEMO_MODE=0)"}, status_code=403)
         res = await anyio.to_thread.run_sync(engine.bootstrap_live_demo)
         return JSONResponse(res)
+
+    async def export_traces(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        fmt = request.query_params.get("format", "jsonl").lower()
+        if fmt not in ("jsonl", "csv"):
+            return JSONResponse({"detail": "format must be 'jsonl' or 'csv'"}, status_code=400)
+        try:
+            limit = max(1, min(5000, int(request.query_params.get("limit", "1000"))))
+        except ValueError:
+            limit = 1000
+        wf_id = request.query_params.get("workflow_id") or None
+
+        def _build_export():
+            traces = engine.store.get_traces(workflow_id=wf_id, limit=limit)
+            if fmt == "csv":
+                buf = io.StringIO()
+                fields = [
+                    "id", "timestamp", "workflow_id", "served_by", "routed_skill_id",
+                    "confidence", "latency_ms", "frontier_cost_usd", "actual_cost_usd",
+                    "user_input", "specialist_output", "frontier_output",
+                ]
+                writer = csv.DictWriter(buf, fieldnames=fields)
+                writer.writeheader()
+                for t in traces:
+                    d = t.to_dict()
+                    writer.writerow({k: d.get(k, "") for k in fields})
+                return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8", "hotpath_traces.csv"
+            lines = [json.dumps(t.to_dict()) for t in traces]
+            return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"), "application/x-ndjson; charset=utf-8", "hotpath_traces.jsonl"
+
+        data, mime, fname = await anyio.to_thread.run_sync(_build_export)
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     async def export_skill(request: Request):
         denied = _require_admin(request)
@@ -1601,6 +1644,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         Route("/v1/chat/completions", chat_completions, methods=["POST"]),
         Route("/v1/messages", anthropic_messages, methods=["POST"]),
         Route("/api/dashboard", dashboard, methods=["GET"]),
+        Route("/api/traces/export", export_traces, methods=["GET"]),
         Route("/api/compile/{workflow_id}", compile_wf, methods=["POST"]),
         Route("/api/skills/{skill_id}/shadow", shadow_eval, methods=["POST"]),
         Route("/api/skills/{skill_id}/report", get_shadow_report, methods=["GET"]),

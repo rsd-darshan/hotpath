@@ -2,6 +2,13 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [0.8.0] - 2026-11-27
+### Added
+- **Trace Audit Trail Export (`GET /api/traces/export?format=jsonl|csv`)**: One-click JSONL and CSV exports from the dashboard for Snowflake, Datadog, or compliance auditing, protected by `HOTPATH_ADMIN_TOKEN`.
+- **Live Traffic Filter Pills (`All / Mini-Brain / Escalations / Drift`)**: Instant filtering of recent routing decisions without losing Trace Inspector indexing.
+- **Playground Wire-Header Preview**: Displays the exact `X-Hotpath-Served-By`, `X-Hotpath-Latency-Ms`, and `X-Hotpath-Confidence` headers directly inside the Smart Bouncer verdict box.
+- **Refreshed 1080p Walkthrough Video**: Updated `assets/hotpath_demo.mp4` featuring the 1-click Real Human Banking77 Shadow Audit (98.0% confident parity, 1.18 ms CPU p50).
+
 ## [0.7.0] - 2026-11-27
 ### Added
 - **Gradual Canary Rollout (`canary_pct`: 10% / 25% / 50% / 100%)**: Per-skill traffic-splitting with automatic **Continuous Shadow Sampling** on held-back Frontier control calls.

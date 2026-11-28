@@ -310,6 +310,7 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     app_auth = create_app(cfg_auth)
     c_auth = TestClient(app_auth)
     assert c_auth.get("/api/dashboard").status_code == 401
+    assert c_auth.get("/api/traces/export?format=jsonl").status_code == 401
     assert c_auth.post("/api/playground", json={"user_input": "hello"}).status_code == 401
     assert c_auth.post("/api/audit/run", json={"content": ""}).status_code == 401
     assert c_auth.get("/api/dashboard", headers={"Authorization": "Bearer secret-cto-token"}).status_code == 200
@@ -451,4 +452,13 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     )
     assert r_bank_aud.status_code == 200
     assert r_bank_aud.json()["shadow"]["agreement_on_confident"] >= 0.88
+
+    # Trace Audit Trail Export (JSONL + CSV) + Playground wire_headers
+    r_exp_j = client.get("/api/traces/export?format=jsonl&limit=25")
+    assert r_exp_j.status_code == 200
+    assert len(r_exp_j.text.strip().splitlines()) == 25
+    r_exp_c = client.get("/api/traces/export?format=csv&limit=10")
+    assert r_exp_c.status_code == 200
+    assert "served_by" in r_exp_c.text.splitlines()[0]
+    assert "wire_headers" in r_pg.json()
     assert boot["status"] == "bootstrapped"
