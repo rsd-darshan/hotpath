@@ -57,6 +57,7 @@ class HotpathConfig:
 
     # Security & deployment controls
     admin_token: str = field(default_factory=lambda: os.environ.get("HOTPATH_ADMIN_TOKEN", ""))
+    drift_webhook_url: str = field(default_factory=lambda: os.environ.get("HOTPATH_DRIFT_WEBHOOK_URL", ""))
     allow_mock_frontier: bool = field(default_factory=lambda: _env_bool("HOTPATH_ALLOW_MOCK", True))
     allow_demo_endpoints: bool = field(default_factory=lambda: _env_bool("HOTPATH_DEMO_MODE", True))
     allow_server_key_fallback: bool = field(default_factory=lambda: _env_bool("HOTPATH_SERVER_KEY_FALLBACK", False))

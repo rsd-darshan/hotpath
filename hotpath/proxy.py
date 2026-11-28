@@ -38,6 +38,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainT
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from .alerts import build_drift_webhook_payload, send_drift_webhook_async
 from .audit_html import render_shadow_audit_html
 from .cli import deduplicated_stratified_split
 from .compiler import CompiledSkill, SkillCompiler
@@ -471,6 +472,7 @@ class HotpathEngine:
             "wf_skill": wf_skill,
             "drift_triggered": drift_triggered,
             "drift_reason": drift_reason,
+            "drift_event": ev if drift_triggered else None,
             "escalated": escalated,
             "esc_decision": esc_decision,
             "schema_escalation_reason": schema_escalation_reason,
@@ -639,6 +641,14 @@ class HotpathEngine:
             p_tok,
             c_tok,
         )
+        if route_ctx.get("drift_triggered") and route_ctx.get("drift_event") and self.config.drift_webhook_url:
+            wf_sk = route_ctx.get("wf_skill")
+            payload = build_drift_webhook_payload(
+                route_ctx["drift_event"],
+                wf_sk.name if wf_sk else route_ctx["drift_event"].skill_id,
+            )
+            await send_drift_webhook_async(self.config.drift_webhook_url, payload, http_client=http_client)
+
         if raw_upstream is not None:
             # Preserve untouched upstream OpenAI body (including tool_calls & finish_reason)
             raw_upstream["hotpath"] = res["hotpath"]
@@ -698,6 +708,14 @@ class HotpathEngine:
                 p_tok,
                 c_tok,
             )
+
+        if route_ctx.get("drift_triggered") and route_ctx.get("drift_event") and self.config.drift_webhook_url:
+            wf_sk = route_ctx.get("wf_skill")
+            payload = build_drift_webhook_payload(
+                route_ctx["drift_event"],
+                wf_sk.name if wf_sk else route_ctx["drift_event"].skill_id,
+            )
+            await send_drift_webhook_async(self.config.drift_webhook_url, payload, http_client=http_client)
 
         if raw_upstream_anth is not None:
             # Preserve untouched upstream Anthropic body (including tool_use blocks & stop_reason)
@@ -1159,7 +1177,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.0.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "1.1.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1208,7 +1226,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "1.0.0",
+                "version": "1.1.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [

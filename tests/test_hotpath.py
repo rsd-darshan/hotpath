@@ -486,3 +486,44 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert "served_by" in r_exp_c.text.splitlines()[0]
     assert "wire_headers" in r_pg.json()
     assert boot["status"] == "bootstrapped"
+
+
+def test_v11_ssrf_webhook_guard_and_multilingual_ood(tmp_path: Path):
+    from hotpath.alerts import build_drift_webhook_payload, validate_webhook_url
+    from hotpath.drift import DriftEvent
+
+    # SSRF protection must block HTTP, loopback, RFC1918, and AWS/GCP metadata endpoints
+    for bad_url in [
+        "http://hooks.slack.com/services/a/b/c",
+        "https://127.0.0.1/hook",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.5/internal",
+        "https://192.168.1.10/admin",
+        "ftp://example.com/hook",
+    ]:
+        ok, _ = validate_webhook_url(bad_url)
+        assert ok is False, f"Expected SSRF guard to block {bad_url}"
+
+    ev = DriftEvent(None, 1.0, "sk1", "freight", "system_prompt_changed", "aaa", "bbb", "none", "none")
+    payload = build_drift_webhook_payload(ev, "Freight Router")
+    assert payload["event"] == "hotpath.drift_detected"
+    assert "Freight Router" in payload["text"]
+
+    # Multilingual OOD inputs must escalate safely rather than confidently misclassifying
+    cfg = HotpathConfig(data_dir=tmp_path)
+    compiler = SkillCompiler(cfg)
+    spec = WORKLOADS["freight_router"]
+    tr_x, tr_y = generate_dataset("freight_router", n_per_class=20, seed=42, split="train")
+    skill, _, _ = compiler.compile_from_pairs("wf_frt", spec.name, tr_x, tr_y)
+    bouncer = ContinualBouncer(cfg)
+    bouncer.register_skill(skill, spec.system_prompt, tr_x[:30])
+
+    multilingual_ood = [
+        "Necesito cancelar mi vuelo a Madrid y reservar otro hotel para el jueves.",
+        "Pouvez-vous traduire ce contrat juridique immobilier en francais?",
+        "Bitte schreiben Sie mir ein Gedicht uber den Herbst in Berlin.",
+        "東京の明日の天気と新幹線の時刻表を教えてください。",
+    ]
+    for prompt in multilingual_ood:
+        dec = bouncer.route(spec.system_prompt, prompt)
+        assert dec.action != "serve_specialist", f"Multilingual OOD prompt should escalate: {prompt}"

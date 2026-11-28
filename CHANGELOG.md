@@ -2,6 +2,12 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [1.1.0] - 2026-11-27
+### Added
+- **SSRF-Safe Slack / Webhook Drift Alerting (`HOTPATH_DRIFT_WEBHOOK_URL`)**: Automatically sends async Slack/JSON alerts whenever prompt or schema drift invalidates a live cartridge, with strict HTTPS + public-IP SSRF blocking (blocks loopback, RFC1918 private ranges, and cloud metadata `169.254.169.254`).
+- **`hotpath bench` Quick Local CPU Benchmark CLI**: Verifies local CPU latency, unseen accuracy parity, cartridge size, and English + multilingual OOD escalation in ~5 seconds.
+- **Multilingual OOD Resilience Test Suite**: Verifies non-English out-of-distribution inputs (Spanish, French, German, Japanese) escalate safely to Frontier.
+
 ## [1.0.0] - 2026-11-27
 ### Added
 - **Playground Side-by-Side Latency Race**: Live animated race bar contrasting sub-2ms Mini-Brain completion against the ~820ms Frontier API baseline directly in the Smart Bouncer verdict box.

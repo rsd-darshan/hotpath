@@ -260,6 +260,42 @@ def cmd_verify_bundle(args: argparse.Namespace) -> None:
     print("Status:     VERIFIED SAFE FOR PRODUCTION IMPORT")
 
 
+def cmd_bench(_args: argparse.Namespace) -> None:
+    """Fast ~5-second self-contained CPU benchmark verifying local latency, parity, and OOD safety."""
+    import tempfile
+    from .router import ContinualBouncer
+    from .workloads import OOD_EDGE_CASES, WORKLOADS, generate_dataset
+
+    multilingual_ood = [
+        "Necesito cancelar mi vuelo a Madrid y cambiar el hotel para el martes.",
+        "Pouvez-vous traduire ce contrat juridique en francais s'il vous plait?",
+        "東京の明日の天気と新幹線の時刻表を教えてください。",
+    ]
+
+    print("=== Hotpath Local CPU Quick Benchmark ===")
+    with tempfile.TemporaryDirectory() as td:
+        cfg = HotpathConfig(data_dir=Path(td))
+        compiler = SkillCompiler(cfg)
+        evaluator = ShadowEvaluator(cfg)
+        bouncer = ContinualBouncer(cfg)
+
+        for idx, (wk_key, spec) in enumerate(WORKLOADS.items()):
+            tr_x, tr_y = generate_dataset(wk_key, n_per_class=22, seed=42 + idx, inject_duplicate_ratio=0.40, split="train")
+            ev_x, ev_y = generate_dataset(wk_key, n_per_class=8, seed=99 + idx, split="eval")
+            skill, rec, _div = compiler.compile_from_pairs(f"wf_{wk_key}", spec.name, tr_x, tr_y, avg_frontier_ms=spec.frontier_avg_ms)
+            rep = evaluator.evaluate_batch(skill, ev_x, ev_y, frontier_avg_ms=spec.frontier_avg_ms)
+            bouncer.register_skill(skill, spec.system_prompt, tr_x[:40], epochs=8)
+            offload = (rep.confident_samples / max(rep.samples_evaluated, 1)) * 100.0
+            print(
+                f"  - {spec.name:<34} | Parity: {rep.agreement_on_confident * 100:5.1f}% | "
+                f"Offload: {offload:5.1f}% | p50: {rep.specialist_p50_ms:4.2f} ms ({rep.speedup_x:4.0f}x) | {rec.artifact_size_kb:.0f} KB"
+            )
+
+        all_ood = list(OOD_EDGE_CASES[:6]) + multilingual_ood
+        esc = sum(1 for p in all_ood if bouncer.route("", p).action != "serve_specialist")
+        print(f"  - OOD + Multilingual Safe Escalation : {esc}/{len(all_ood)} ({esc / len(all_ood) * 100:.1f}%)")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="hotpath", description="Hotpath JIT compiler for AI agents")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -289,6 +325,9 @@ def main() -> None:
     v = sub.add_parser("verify-bundle", help="Verify SHA-256 integrity and weights_only=True load of a .hotpath.zip bundle")
     v.add_argument("bundle", help="Path to exported .hotpath.zip file")
     v.set_defaults(func=cmd_verify_bundle)
+
+    b = sub.add_parser("bench", help="Run a fast 5-second local CPU benchmark (parity, speedup, OOD + multilingual safety)")
+    b.set_defaults(func=cmd_bench)
 
     args = p.parse_args()
     args.func(args)
