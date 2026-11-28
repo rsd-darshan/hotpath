@@ -206,6 +206,60 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     print("Status:     HEALTHY")
 
 
+def cmd_verify_bundle(args: argparse.Namespace) -> None:
+    """Cryptographically verify a portable `.hotpath.zip` cartridge bundle (SHA-256 + weights_only=True)."""
+    import hashlib
+    import hmac
+    import tempfile
+    import zipfile
+    from .compiler import CompiledSkill
+
+    bundle_path = Path(args.bundle)
+    if not bundle_path.exists():
+        print(f"Error: bundle not found: {bundle_path}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        with zipfile.ZipFile(bundle_path, "r") as zf:
+            names = set(zf.namelist())
+            for req in ("weights.pt", "weights.meta.json", "manifest.json"):
+                if req not in names:
+                    raise ValueError(f"Missing required bundle entry: {req}")
+            pt_bytes = zf.read("weights.pt")
+            meta_bytes = zf.read("weights.meta.json")
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+    except Exception as exc:
+        print(f"[FAIL] Invalid bundle archive: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if manifest.get("bundle_format") != "hotpath-cartridge-v1":
+        print("[FAIL] Unsupported bundle format", file=sys.stderr)
+        sys.exit(1)
+
+    sha_w = hashlib.sha256(pt_bytes).hexdigest()
+    sha_m = hashlib.sha256(meta_bytes).hexdigest()
+    if not hmac.compare_digest(sha_w, str(manifest.get("sha256_weights", ""))):
+        print("[FAIL] SHA-256 mismatch on weights.pt (bundle tampered)", file=sys.stderr)
+        sys.exit(1)
+    if not hmac.compare_digest(sha_m, str(manifest.get("sha256_meta", ""))):
+        print("[FAIL] SHA-256 mismatch on weights.meta.json (bundle tampered)", file=sys.stderr)
+        sys.exit(1)
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td) / "weights.pt"
+        tp.write_bytes(pt_bytes)
+        tp.with_suffix(".meta.json").write_bytes(meta_bytes)
+        loaded = CompiledSkill.load(tp)
+
+    print("=== Hotpath Cartridge Bundle Verification ===")
+    print(f"Bundle:     {bundle_path}")
+    print(f"Skill:      {loaded.name} ({loaded.skill_id})")
+    print(f"Classes:    {len(loaded.labels)} ({', '.join(loaded.labels[:6])}{'...' if len(loaded.labels) > 6 else ''})")
+    print(f"SHA-256:    {sha_w[:16]}... [VERIFIED]")
+    print("Weights:    torch.load(..., weights_only=True) [OK]")
+    print("Status:     VERIFIED SAFE FOR PRODUCTION IMPORT")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="hotpath", description="Hotpath JIT compiler for AI agents")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -231,6 +285,10 @@ def main() -> None:
     d = sub.add_parser("doctor", help="Run preflight diagnostics for SQLite WAL, cartridges, and security posture")
     d.add_argument("--data-dir", default=os.environ.get("HOTPATH_DATA_DIR", "hotpath_data"))
     d.set_defaults(func=cmd_doctor)
+
+    v = sub.add_parser("verify-bundle", help="Verify SHA-256 integrity and weights_only=True load of a .hotpath.zip bundle")
+    v.add_argument("bundle", help="Path to exported .hotpath.zip file")
+    v.set_defaults(func=cmd_verify_bundle)
 
     args = p.parse_args()
     args.func(args)

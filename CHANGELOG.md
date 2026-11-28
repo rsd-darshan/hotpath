@@ -2,6 +2,12 @@
 
 All notable changes to **Hotpath** (`hotpath-ai`) are documented here.
 
+## [0.9.0] - 2026-11-27
+### Added
+- **Client-Side PII Scrubber in Browser Shadow Audit Studio**: Detects emails, phone numbers, SSNs, credit card numbers, and API keys purely in browser JavaScript with a 1-click **"Redact PII Locally"** button before any byte leaves the user's machine.
+- **Security Headers & Configurable CORS Middleware**: Emits `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, and `Permissions-Policy` on every response, plus optional `HOTPATH_CORS_ORIGINS` middleware.
+- **`hotpath verify-bundle <file.hotpath.zip>` CLI**: Cryptographically verifies SHA-256 checksums and strict `weights_only=True` tensor loading for CI/CD supply-chain gates.
+
 ## [0.8.0] - 2026-11-27
 ### Added
 - **Trace Audit Trail Export (`GET /api/traces/export?format=jsonl|csv`)**: One-click JSONL and CSV exports from the dashboard for Snowflake, Datadog, or compliance auditing, protected by `HOTPATH_ADMIN_TOKEN`.

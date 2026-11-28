@@ -29,6 +29,9 @@ import anyio
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
@@ -1140,7 +1143,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.8.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.9.0"})
 
     async def metrics(_request: Request):
         text = await anyio.to_thread.run_sync(engine.prometheus_metrics_text)
@@ -1189,7 +1192,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         def _build():
             skills = engine.store.list_skills()
             return {
-                "version": "0.8.0",
+                "version": "0.9.0",
                 "summary": engine.store.summary_metrics(),
                 "hotpaths": [h.to_dict() for h in engine.detector.detect()],
                 "skills": [
@@ -1665,6 +1668,30 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
     if web_dir.exists():
         routes.append(Mount("/static", app=StaticFiles(directory=str(web_dir)), name="static"))
 
-    app = Starlette(routes=routes, lifespan=lifespan)
+    class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            response = await call_next(request)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            return response
+
+    middleware: List[Middleware] = [Middleware(SecurityHeadersMiddleware)]
+    cors_raw = os.environ.get("HOTPATH_CORS_ORIGINS", "").strip()
+    if cors_raw:
+        origins = [o.strip() for o in cors_raw.split(",") if o.strip()]
+        if origins:
+            middleware.append(
+                Middleware(
+                    CORSMiddleware,
+                    allow_origins=origins,
+                    allow_credentials=False,
+                    allow_methods=["GET", "POST", "OPTIONS"],
+                    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Hotpath-Workflow", "X-Hotpath-Admin"],
+                )
+            )
+
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=middleware)
     app.state.engine = engine
     return app

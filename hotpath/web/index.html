@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hotpath v0.8 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <title>Hotpath v0.9 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
       <div class="brand">
         <div class="logo-badge">HP</div>
         <div>
-          <h1>Hotpath <span class="ver-tag">v0.8</span></h1>
+          <h1>Hotpath <span class="ver-tag">v0.9</span></h1>
           <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages) · Prometheus (/metrics)</div>
         </div>
       </div>
@@ -173,6 +173,10 @@
             <input type="number" id="audit-calls" value="500000" min="1000" step="50000" title="Monthly calls" />
           </div>
           <textarea id="audit-content" style="min-height:135px;font-family:var(--mono);font-size:12px;" placeholder='{"input": "Where is my order #10293?", "output": "WISMO_TRACKING"}&#10;{"input": "Need a refund for broken mug", "output": "REFUND_REQUEST"}'></textarea>
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
+            <span id="pii-badge" class="badge badge-live">Client-Side Privacy: 0 PII detected</span>
+            <button id="btn-redact-pii" class="btn-sm">Redact PII Locally (Browser-Only)</button>
+          </div>
           <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;">
             <button id="btn-run-audit" class="btn-primary">Run Instant Shadow Audit</button>
             <button id="btn-download-audit" style="display:none;">Download Executive HTML Report</button>

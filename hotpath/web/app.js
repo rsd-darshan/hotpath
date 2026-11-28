@@ -570,12 +570,55 @@ async function runPlayground() {
   }
 }
 
+const PII_PATTERNS = [
+  { name: "EMAIL", re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, token: "[EMAIL]" },
+  { name: "SSN", re: /\b\d{3}-\d{2}-\d{4}\b/g, token: "[SSN]" },
+  { name: "CARD", re: /\b(?:\d[ -]*?){13,16}\b/g, token: "[CARD]" },
+  { name: "PHONE", re: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g, token: "[PHONE]" },
+  { name: "API_KEY", re: /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,})\b/g, token: "[API_KEY]" },
+];
+
+function scanAuditPII() {
+  const txt = document.getElementById("audit-content").value || "";
+  let total = 0;
+  for (const p of PII_PATTERNS) {
+    const m = txt.match(p.re);
+    if (m) total += m.length;
+  }
+  const badge = document.getElementById("pii-badge");
+  if (!badge) return total;
+  if (total === 0) {
+    badge.className = "badge badge-live";
+    badge.textContent = "Client-Side Privacy: 0 PII detected";
+  } else {
+    badge.className = "badge badge-shadow";
+    badge.textContent = `Privacy Check: ${total} PII match${total > 1 ? "es" : ""} — click Redact PII Locally`;
+  }
+  return total;
+}
+
+function redactAuditPIILocally() {
+  const el = document.getElementById("audit-content");
+  let txt = el.value || "";
+  let count = 0;
+  for (const p of PII_PATTERNS) {
+    txt = txt.replace(p.re, () => {
+      count += 1;
+      return p.token;
+    });
+  }
+  el.value = txt;
+  scanAuditPII();
+  showToast(count > 0 ? `Redacted ${count} PII item(s) locally in your browser before upload!` : "No PII found — logs are clean.");
+}
+
 async function loadAuditSample(key) {
   try {
     const data = await apiJson(`/api/audit/sample/${key}`);
     document.getElementById("audit-name").value = data.name;
     document.getElementById("audit-format").value = "jsonl";
     document.getElementById("audit-content").value = data.content;
+    scanAuditPII();
     showToast(`Loaded ${data.rows} sample ${data.name} traces — click Run Instant Shadow Audit!`);
   } catch (err) {
     showToast(`Failed loading sample: ${err.message}`);
@@ -907,6 +950,8 @@ document.querySelectorAll(".preset-btn").forEach((b) => {
 document.getElementById("btn-load-sample-banking").addEventListener("click", () => loadAuditSample("banking77_real"));
 document.getElementById("btn-load-sample-freight").addEventListener("click", () => loadAuditSample("freight_router"));
 document.getElementById("btn-load-sample-voice").addEventListener("click", () => loadAuditSample("voice_receptionist"));
+document.getElementById("btn-redact-pii").addEventListener("click", redactAuditPIILocally);
+document.getElementById("audit-content").addEventListener("input", scanAuditPII);
 document.getElementById("btn-run-audit").addEventListener("click", runBrowserAudit);
 document.getElementById("btn-download-audit").addEventListener("click", () => {
   if (!_lastAuditHtml) return;
@@ -925,6 +970,7 @@ document.getElementById("audit-file").addEventListener("change", async (e) => {
   document.getElementById("audit-content").value = txt;
   document.getElementById("audit-name").value = file.name.replace(/\.[^.]+$/, "");
   document.getElementById("audit-format").value = file.name.toLowerCase().endsWith(".csv") ? "csv" : "jsonl";
+  scanAuditPII();
   showToast(`Loaded ${file.name} — click Run Instant Shadow Audit!`);
 });
 

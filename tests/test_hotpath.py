@@ -158,7 +158,10 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
     app = create_app(cfg)
     client = TestClient(app)
 
-    assert client.get("/health").json()["status"] == "ok"
+    r_health = client.get("/health")
+    assert r_health.json()["status"] == "ok"
+    assert r_health.headers["x-content-type-options"] == "nosniff"
+    assert r_health.headers["x-frame-options"] == "DENY"
 
     boot_data = client.post("/api/demo/bootstrap").json()
     assert len(boot_data["skills"]) == 3
@@ -399,6 +402,13 @@ def test_v04_security_guardrails_masking_and_rollback(tmp_path: Path):
     assert r_exp.status_code == 200
     bundle_bytes = r_exp.content
     assert len(bundle_bytes) > 5000
+
+    # Verify CLI `verify-bundle` cryptographically accepts exported bundle
+    bundle_file = tmp_path / "exported.hotpath.zip"
+    bundle_file.write_bytes(bundle_bytes)
+    from hotpath.cli import cmd_verify_bundle
+    import argparse
+    cmd_verify_bundle(argparse.Namespace(bundle=str(bundle_file)))
 
     # Import into brand-new clean instance -> lands in safe SHADOW mode
     app_prod = create_app(HotpathConfig(data_dir=tmp_path / "prod_vpc"))
