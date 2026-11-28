@@ -257,3 +257,19 @@ def test_proxy_openai_anthropic_streaming_json_and_drift(tmp_path: Path):
     dash = client.get("/api/dashboard").json()
     assert dash["summary"]["open_drift_alerts"] >= 1
     assert any(s["status"] == "stale" for s in dash["skills"])
+
+    # 7. Browser Shadow Audit Studio endpoints (Sample + JSONL + CSV)
+    r_samp = client.get("/api/audit/sample/freight_router")
+    assert r_samp.status_code == 200
+    samp = r_samp.json()
+    assert samp["rows"] >= 100
+
+    r_aud = client.post(
+        "/api/audit/run",
+        json={"name": "Freight Browser Audit", "format": "jsonl", "content": samp["content"], "monthly_calls": 500000},
+    )
+    assert r_aud.status_code == 200
+    aud = r_aud.json()
+    assert aud["shadow"]["agreement_on_confident"] >= 0.90
+    assert aud["monthly_savings_usd"] > 0
+    assert "<!DOCTYPE html>" in aud["html_report"]

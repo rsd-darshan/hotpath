@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -17,6 +20,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Stream
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from .audit_html import render_shadow_audit_html
 from .compiler import CompiledSkill, SkillCompiler
 from .config import HotpathConfig
 from .detector import HotpathDetector
@@ -71,6 +75,15 @@ class PlaygroundRequest(BaseModel):
     workflow_id: Optional[str] = None
     json_mode: bool = False
     required_fields: Optional[List[str]] = None
+
+
+class BrowserAuditRequest(BaseModel):
+    name: str = "Uploaded Agent Workflow"
+    content: str
+    format: str = Field(default="jsonl", pattern="^(jsonl|csv)$")
+    monthly_calls: int = Field(default=500_000, ge=1_000, le=500_000_000)
+    cost_per_100k: float = Field(default=234.0, ge=1.0, le=50_000.0)
+    frontier_ms: float = Field(default=820.0, ge=50.0, le=30_000.0)
 
 
 class HotpathEngine:
@@ -550,7 +563,7 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         return HTMLResponse("<h1>Hotpath Proxy Running</h1>")
 
     async def health(_request: Request):
-        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.2.0"})
+        return JSONResponse({"status": "ok", "skills_loaded": len(engine.bouncer.skills), "version": "0.3.0"})
 
     async def chat_completions(request: Request):
         try:
@@ -669,6 +682,109 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         engine.bouncer = ContinualBouncer(engine.config)
         return JSONResponse({"status": "reset"})
 
+    async def audit_sample(request: Request):
+        key = request.path_params["key"]
+        if key not in WORKLOADS:
+            return JSONResponse({"detail": f"Unknown sample workload: {key}"}, status_code=404)
+        spec = WORKLOADS[key]
+        xs, ys = generate_dataset(key, n_per_class=28, seed=77, inject_duplicate_ratio=0.40)
+        lines = [json.dumps({"input": x, "output": y}) for x, y in zip(xs, ys)]
+        return JSONResponse({"key": key, "name": spec.name, "rows": len(lines), "content": "\n".join(lines)})
+
+    async def audit_run(request: Request):
+        try:
+            req = BrowserAuditRequest.model_validate(await request.json())
+        except ValidationError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
+        if len(req.content.encode("utf-8")) > 4_000_000:
+            return JSONResponse({"detail": "Payload exceeds 4 MB browser limit"}, status_code=413)
+
+        inputs: List[str] = []
+        outputs: List[str] = []
+        try:
+            if req.format == "csv":
+                reader = csv.DictReader(io.StringIO(req.content))
+                for row in reader:
+                    inp = row.get("input") or row.get("text") or row.get("prompt") or ""
+                    out = row.get("output") or row.get("label") or row.get("response") or ""
+                    if inp.strip() and out.strip():
+                        inputs.append(inp.strip())
+                        outputs.append(out.strip())
+            else:
+                for line in req.content.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    row = json.loads(line)
+                    inp = str(row.get("input") or row.get("text") or row.get("prompt") or "").strip()
+                    out = str(row.get("output") or row.get("label") or row.get("response") or "").strip()
+                    if inp and out:
+                        inputs.append(inp)
+                        outputs.append(out)
+        except Exception as exc:
+            return JSONResponse({"detail": f"Could not parse {req.format.upper()}: {exc}"}, status_code=400)
+
+        inputs = inputs[:4000]
+        outputs = outputs[:4000]
+        if len(inputs) < 20:
+            return JSONResponse(
+                {"detail": f"Need at least 20 valid (input, output) rows to run a Shadow Audit (found {len(inputs)})."},
+                status_code=400,
+            )
+
+        split = int(len(inputs) * 0.75)
+        tr_x, tr_y = inputs[:split], outputs[:split]
+        ev_x, ev_y = inputs[split:], outputs[split:]
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                audit_cfg = HotpathConfig(data_dir=Path(td), confidence_threshold=0.78, min_ood_cosine=0.20)
+                comp = SkillCompiler(audit_cfg)
+                skill, rec, div = comp.compile_from_pairs(
+                    workflow_id="wf_browser_audit",
+                    name=req.name,
+                    inputs=tr_x,
+                    outputs=tr_y,
+                    avg_frontier_ms=req.frontier_ms,
+                )
+                ev = ShadowEvaluator(audit_cfg)
+                rep = ev.evaluate_batch(skill, ev_x, ev_y, frontier_avg_ms=req.frontier_ms)
+
+                offload_rate = rep.confident_samples / max(rep.samples_evaluated, 1)
+                frontier_monthly = (req.monthly_calls / 100_000.0) * req.cost_per_100k
+                hotpath_monthly = frontier_monthly * (1.0 - offload_rate) + (frontier_monthly * offload_rate * 0.03)
+                savings_monthly = max(0.0, frontier_monthly - hotpath_monthly)
+                html_report = render_shadow_audit_html(
+                    workflow_name=req.name,
+                    rec=rec,
+                    div=div,
+                    shadow=rep,
+                    monthly_calls=req.monthly_calls,
+                    frontier_monthly_usd=frontier_monthly,
+                    hotpath_monthly_usd=hotpath_monthly,
+                    frontier_ms=req.frontier_ms,
+                )
+                return JSONResponse(
+                    {
+                        "workflow_name": req.name,
+                        "rows_parsed": len(inputs),
+                        "diversity": div.to_dict(),
+                        "shadow": rep.to_dict(),
+                        "cartridge_size_kb": rec.artifact_size_kb,
+                        "labels_count": len(rec.labels),
+                        "offload_rate_pct": round(offload_rate * 100.0, 2),
+                        "frontier_monthly_usd": round(frontier_monthly, 2),
+                        "hotpath_monthly_usd": round(hotpath_monthly, 2),
+                        "monthly_savings_usd": round(savings_monthly, 2),
+                        "annual_savings_usd": round(savings_monthly * 12.0, 2),
+                        "savings_pct": round((savings_monthly / max(frontier_monthly, 1e-6)) * 100.0, 2),
+                        "html_report": html_report,
+                    }
+                )
+        except ValueError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+
     routes: List[Any] = [
         Route("/", root, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
@@ -679,6 +795,8 @@ def create_app(config: Optional[HotpathConfig] = None) -> Starlette:
         Route("/api/skills/{skill_id}/shadow", shadow_eval, methods=["POST"]),
         Route("/api/skills/{skill_id}/status", set_status, methods=["POST"]),
         Route("/api/playground", playground, methods=["POST"]),
+        Route("/api/audit/sample/{key}", audit_sample, methods=["GET"]),
+        Route("/api/audit/run", audit_run, methods=["POST"]),
         Route("/api/demo/drift", simulate_drift, methods=["POST"]),
         Route("/api/demo/bootstrap", demo_bootstrap, methods=["POST"]),
         Route("/api/demo/reset", demo_reset, methods=["POST"]),

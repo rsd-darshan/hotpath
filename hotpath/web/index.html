@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hotpath v0.2 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
+  <title>Hotpath v0.3 — JIT Compiler &amp; Continual Proxy for AI Agents</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,12 +12,13 @@
       <div class="brand">
         <div class="logo-badge">HP</div>
         <div>
-          <h1>Hotpath <span class="ver-tag">v0.2</span></h1>
+          <h1>Hotpath <span class="ver-tag">v0.3</span></h1>
           <div class="sub">OpenAI (/v1/chat/completions + SSE) · Anthropic (/v1/messages)</div>
         </div>
       </div>
       <div class="actions">
         <span class="pill-live"><span class="dot"></span> Proxy Ready</span>
+        <button id="btn-tour" class="btn-tour">Interactive Tour</button>
         <button id="btn-demo" class="btn-primary">Load 3-Workload Live Demo</button>
         <button id="btn-drift">Simulate Prompt Drift</button>
         <button id="btn-reset">Reset</button>
@@ -26,7 +27,7 @@
 
     <div id="drift-banner" class="drift-banner" style="display:none;"></div>
 
-    <section class="hero">
+    <section id="sec-hero" class="hero">
       <div class="hero-copy">
         <h2>Stop paying GPT/Claude $500/hr to do repetitive chores.</h2>
         <p>
@@ -39,10 +40,10 @@
   base_url="http://localhost:8000/v1",
   api_key="your-key"
 )
-# Also works with Anthropic /v1/messages &amp; stream=True</div>
+# Also supports Anthropic /v1/messages &amp; stream=True</div>
     </section>
 
-    <section class="kpi-grid">
+    <section id="sec-kpis" class="kpi-grid">
       <div class="kpi">
         <div class="label">Live Post-Compile Savings</div>
         <div id="kpi-saved" class="value val-green">0.0%</div>
@@ -65,7 +66,26 @@
       </div>
     </section>
 
-    <section class="section">
+    <section id="sec-charts" class="section">
+      <div class="section-head">
+        <div>
+          <h3>Live Performance Telemetry</h3>
+          <div class="sub">Real-time latency speedup and traffic routing split across compiled cartridges.</div>
+        </div>
+      </div>
+      <div class="charts-grid">
+        <div class="chart-box">
+          <div class="chart-title">Latency Comparison (Frontier vs. Compiled Mini-Brain)</div>
+          <div id="chart-latency"></div>
+        </div>
+        <div class="chart-box">
+          <div class="chart-title">Live Traffic Split (Mini-Brain vs. Safe Frontier Escalation)</div>
+          <div id="chart-split"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sec-playground" class="section">
       <div class="section-head">
         <div>
           <h3>Test the Smart Bouncer (Live Playground)</h3>
@@ -93,7 +113,7 @@
       </div>
     </section>
 
-    <section class="section">
+    <section id="sec-skills" class="section">
       <div class="section-head">
         <div>
           <h3>Compiled Specialist Cartridges (Physically Isolated)</h3>
@@ -105,7 +125,44 @@
       </div>
     </section>
 
-    <section class="section">
+    <section id="sec-audit" class="section">
+      <div class="section-head">
+        <div>
+          <h3>Instant 48-Hour Shadow Audit Studio (Test Your Own Logs!)</h3>
+          <div class="sub">Upload or paste anonymized JSONL/CSV traces (<code>{"input": "...", "output": "..."}</code>) — compile, shadow-test, and download an executive HTML report in 3 seconds.</div>
+        </div>
+        <div class="actions">
+          <button class="btn-sm" id="btn-load-sample-freight">Load Sample Freight JSONL</button>
+          <button class="btn-sm" id="btn-load-sample-voice">Load Sample Voice JSONL</button>
+          <label class="btn-sm file-btn">
+            Upload .jsonl / .csv
+            <input type="file" id="audit-file" accept=".jsonl,.json,.csv,.txt" hidden />
+          </label>
+        </div>
+      </div>
+      <div class="audit-grid">
+        <div>
+          <div class="audit-meta-row">
+            <input type="text" id="audit-name" value="Custom Agent Workflow" placeholder="Workflow name" />
+            <select id="audit-format">
+              <option value="jsonl" selected>JSONL</option>
+              <option value="csv">CSV</option>
+            </select>
+            <input type="number" id="audit-calls" value="500000" min="1000" step="50000" title="Monthly calls" />
+          </div>
+          <textarea id="audit-content" style="min-height:130px;font-family:var(--mono);font-size:12px;" placeholder='{"input": "Where is my order #10293?", "output": "WISMO_TRACKING"}&#10;{"input": "Need a refund for broken mug", "output": "REFUND_REQUEST"}'></textarea>
+          <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;">
+            <button id="btn-run-audit" class="btn-primary">Run Instant Shadow Audit</button>
+            <button id="btn-download-audit" style="display:none;">Download Executive HTML Report</button>
+          </div>
+        </div>
+        <div id="audit-result" class="verdict-box">
+          <div class="empty">Drop your own anonymized JSONL/CSV logs — or click <strong>Load Sample Freight JSONL</strong> — to see exact parity, offload rate, latency speedup, and projected dollar savings.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sec-roi" class="section">
       <div class="section-head">
         <div>
           <h3>Interactive ROI Calculator (See Your Own Savings)</h3>
@@ -148,11 +205,11 @@
       </div>
     </section>
 
-    <section class="section">
+    <section id="sec-traces" class="section">
       <div class="section-head">
         <div>
           <h3>Recent Live Traffic &amp; Routing Decisions</h3>
-          <div class="sub">Every request handled by /v1/chat/completions or /v1/messages with latency and fallback telemetry.</div>
+          <div class="sub">Click any row to open the Trace Inspector (full prompt, routing decision, confidence, and savings).</div>
         </div>
       </div>
       <div style="overflow-x:auto;">
@@ -173,6 +230,38 @@
       </div>
     </section>
   </div>
+
+  <!-- Interactive Guided Tour Modal -->
+  <div id="tour-backdrop" class="modal-backdrop" style="display:none;">
+    <div class="tour-card">
+      <div class="tour-top">
+        <span id="tour-step-pill" class="badge badge-frontier">Step 1 of 6</span>
+        <button id="tour-close" class="btn-sm">Skip Tour</button>
+      </div>
+      <h3 id="tour-title">Welcome to Hotpath</h3>
+      <p id="tour-body"></p>
+      <div id="tour-tip" class="tour-tip"></div>
+      <div class="tour-footer">
+        <button id="tour-prev" class="btn-sm">Back</button>
+        <div style="display:flex;gap:8px;">
+          <button id="tour-action" class="btn-sm" style="display:none;"></button>
+          <button id="tour-next" class="btn-sm btn-primary">Next Step</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Trace Inspector Modal -->
+  <div id="trace-modal" class="modal-backdrop" style="display:none;">
+    <div class="tour-card" style="max-width:640px;">
+      <div class="tour-top">
+        <span class="badge badge-frontier">Trace Inspector</span>
+        <button id="trace-close" class="btn-sm">Close</button>
+      </div>
+      <div id="trace-detail"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>
 </body>
